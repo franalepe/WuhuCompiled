@@ -1,0 +1,36 @@
+# Nintendo disc images, extracted game assets & user saves (NEVER commit)
+*.rvz
+*.iso
+*.wbfs
+*.wad
+*.dol
+*.elf
+*.brstm
+extracted/
+user/
+
+# Build outputs & compiled binaries
+build/
+build_*/
+out/
+port_pc/
+*.exe
+*.dll
+*.lib
+*.a
+*.obj
+*.o
+*.pdb
+*.log
+*.rsp
+
+# Local toolchain & caches
+_Codigo_Fuente_y_SDK/
+.vs/
+.vscode/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+build.ninja
+.ninja_deps
+.ninja_log
