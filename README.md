@@ -49,7 +49,6 @@ WuhuCompiled separa la simulación del refresco visual:
 | **Traducción CPU PowerPC → x86_64** | JIT dinámico en tiempo real | **Compilación AOT estática (`-O3`)** a DLLs nativas |
 | **FPU y Paired-Singles** | Emulación por bloques en runtime | **Inline SSE2/AVX + fast-path IEEE** sin stalls |
 | **Lecturas EFB (`GXPeekZ` en Resort)** | Bloqueos síncronos CPU↔GPU (`vkWaitForFences`) | **Caché sombra EFB lock-free en RAM** (~2 ns sin bajar el % de velocidad) |
-| **Ventana minimizada / Segundo plano** | Throttling agresivo de Windows 11 (`EcoQoS`) | **Resolución de temporizador protegida** en runtime |
 | **Configuración en partida** | Requiere pausar/salir al frontend externo | **Centro de Control In-Game (`ESC` / `F2`)** sin reiniciar |
 
 ---
@@ -58,12 +57,17 @@ WuhuCompiled separa la simulación del refresco visual:
 
 - **Centro de Control In-Game (`ESC` o `F2`)**:
   - Cambia **Resolución interna**, **Modo de FPS / Interpolación**, **VSync**, **MSAA/SSAA** y **Filtro Anisotrópico** en caliente.
-  - **Integración directa con PepoMote (MotionPlus + Puntero IR DSU)** y **Wiimotes reales por Bluetooth (1–4 jugadores)**: abre o recarga la configuración del mando **sin cerrar el juego**.
+  - **Soporte nativo para [PepoMote](https://github.com/PepoTechYT/PepoMote) y Wiimotes reales por Bluetooth (1–4 jugadores)**: abre o recarga la configuración del mando **sin cerrar el juego**.
   - **Savestates rápidos** (`Guardar` / `Cargar`), **NetPlay P2P** (Crear o Unirse a sala) y cambio directo entre canales.
 - **Lanzador Estilo Menú Wii (`WuhuCompiled.exe`)**:
   - Reproducción nativa de las pistas `.brstm` extraídas de tu disco (Menú Wii, Isla Wuhu, Wii Sports y Wii Sports Resort) vía Win32 `waveOut` (`M` para silenciar).
   - **Extractor 3-en-1 autónomo**: con un solo volcado del disco 2-en-1 (`SP2E01`), sintetiza automáticamente las estructuras independientes de *Wii Sports* y *Wii Sports Resort* mediante hardlinks NTFS sin duplicar gigabytes en disco.
-- **Cero consolas CMD molestas**: compilado íntegramente como subsistema gráfico Windows (`-mwindows` + `CREATE_NO_WINDOW`).
+
+### Juega con tu Teléfono como un Mando de Wii Real ([PepoMote](https://github.com/PepoTechYT/PepoMote))
+¿No tienes un Wii Remote físico ni barra sensora? **WuhuCompiled** viene preconfigurado para integrarse por red local (**DSU `127.0.0.1:26760`**) con **[PepoMote](https://github.com/PepoTechYT/PepoMote)**, la herramienta de código abierto creada por **PepoTech**:
+- **Tu móvil (Android / iOS) se convierte en un Wiimote + MotionPlus completo**: usa el giroscopio y acelerómetro del teléfono para golpear la pelota en Ping-Pong, sacar en Tenis o manejar la espada en Esgrima.
+- **Incluye puntero infrarrojo (IR) funcional en pantalla**: apunta al televisor o monitor directamente desde el teléfono o ratón sin necesitar barra sensora USB.
+- **Instalación:** actualmente **PepoMote se descarga por separado** desde su repositorio oficial en **[GitHub — PepoTechYT/PepoMote](https://github.com/PepoTechYT/PepoMote/releases)** (licencia `GPL-3.0-or-later`). Próximamente añadiremos descarga automática en un clic desde el lanzador.
 
 ---
 
@@ -73,6 +77,14 @@ WuhuCompiled separa la simulación del refresco visual:
 2. Descomprime el archivo en cualquier carpeta (conservando `WuhuCompiled.exe` y `port_pc/` juntos).
 3. Abre **`WuhuCompiled.exe`**, entra en la pestaña **Disco**, selecciona tu copia legal `.rvz` / `.iso` / `.wbfs` y pulsa **Verificar / Extraer Particiones**.
 4. Vuelve a **Canales** y pulsa **Comenzar**.
+
+### ROMs / Discos Compatibles (Región USA / NTSC-U)
+> [!NOTE]
+> **¿Sirve cualquier ROM?** **No.** A diferencia de un emulador tradicional, la recompilación estática compila las direcciones y funciones exactas del ejecutable (`main.dol`) de una región y compilación concreta, por lo que **debes usar discos de región USA (NTSC-U)** en formato **`.rvz`**, **`.iso`** o **`.wbfs`**:
+> - **Opción recomendada (Todo-en-1):** **`Wii Sports + Wii Sports Resort (USA)` — ID `SP2E01`** (por ejemplo `Wii Sports + Wii Sports Resort (USA) (En,Fr,Es).rvz`). Con este único archivo el lanzador genera automáticamente los tres canales (`Canal 2-en-1`, `Wii Sports` y `Wii Sports Resort`).
+> - **Discos individuales USA:** **`Wii Sports (USA)` (`RSPE01`, Rev 0)** y **`Wii Sports Resort (USA)` (`RZTE01`, Rev 0)**.
+> - **No compatibles actualmente:** versiones **PAL / Europa** (`RSPP01`, `RZTP01`, `SP2P01`) ni **Japón** (`RSPJ01`, `RZTJ01`), ya que sus binarios PowerPC tienen otro mapa de memoria y direcciones distintas a las DLLs recompiladas.
+> - **Sobre el idioma de *Wii Sports*:** el sistema Wii (`SYSCONF`) viene configurado en español, por eso ***Wii Sports Resort* funciona en español (`SU/`)**; en cambio, ***Wii Sports* (`RSPE01` USA, incluso dentro del disco 2-en-1 `SP2E01`) solo incluye textos en inglés (`US/`)** de fábrica en Nintendo, por lo que por ahora ese título corre únicamente en inglés. Más adelante planeamos añadir soporte multi-idioma / edición europea (`PAL`).
 
 ### Atajos dentro del juego
 - **`ESC` / `F2`**: Abrir o cerrar el Centro de Control Wii In-Game
@@ -98,10 +110,25 @@ WuhuCompiled separa la simulación del refresco visual:
 
 ---
 
+## Actualizaciones y Hoja de Ruta
+
+### Versión actual — `v1.0.0`
+- Lanzamiento inicial con recompilación estática de *Wii Sports* (`RSPE01`), *Wii Sports Resort* (`RZTE01`) y Selector 2-en-1 (`SP2E01`).
+- Lanzador nativo estilo Menú Wii con extractor 3-en-1 y audio `.brstm`.
+- Interpolación de sub-frames en Vulkan (>60 FPS con física determinista a 60 Hz), caché sombra EFB lock-free para `GXPeekZ` y menú rápido In-Game (`ESC` / `F2`).
+
+### Próximamente (Roadmap)
+- **Multi-idioma para *Wii Sports*:** soporte para edición PAL (`RSPP01`) / parches de idioma para tener *Wii Sports* también en español y otros idiomas, igual que *Resort*.
+- **Apartado de Actualizaciones en el lanzador:** indicador de versión y panel de novedades + actualizador automático desde GitHub Releases conservando partidas y disco extraído.
+- **Descarga automática de PepoMote:** instalación asistida en un clic dentro de la pestaña *Controles* para usuarios que no conocen o no tienen instalado PepoMote.
+
+---
+
 ## Créditos y Transparencia Técnica
 
 - **Base de recompilación estática:** [ExpansionPak / ModernGekko](https://github.com/ExpansionPak), [ExpansionPak / DolRecomp](https://github.com/ExpansionPak) y [aharonahdoot / RecompCore](https://github.com/aharonahdoot/RecompCore).
 - **Chasis gráfico, audio y DiscIO:** [Dolphin Emulator Project](https://dolphin-emu.org/).
+- **Mando virtual Wii MotionPlus & IR (DSU):** [PepoTech / PepoMote](https://github.com/PepoTechYT/PepoMote) (`GPL-3.0-or-later`), por hacer posible jugar con el teléfono como un Wii Remote completo incluyendo puntero.
 - **Ingeniería de optimización, UI e integración:** La investigación estática del cuello de botella `GXPeekZ` en *Resort*, la caché sombra EFB lock-free, el pipeline de interpolación sub-frame Vulkan, el lanzador Wii, el Centro de Control In-Game (`ESC`/`F2`) y la orquestación de compilación fueron desarrollados e integrados mediante **ingeniería asistida por agentes de IA** bajo dirección, pruebas en hardware real y diseño funcional de [@franalepe](https://github.com/franalepe).
 
 ---
