@@ -6,7 +6,12 @@
 #include <atomic>
 #include <cstring>
 
+#include <atomic>
+#include <chrono>
 #include "Common/Assert.h"
+
+std::atomic<u64> g_wuhu_flush_gpu_calls{0};
+std::atomic<u64> g_wuhu_flush_gpu_us{0};
 #include "Common/BlockingLoop.h"
 #include "Common/ChunkFile.h"
 #include "Common/Event.h"
@@ -403,7 +408,13 @@ void FifoManager::FlushGpu()
   if (!m_system.IsDualCoreMode() || m_use_deterministic_gpu_thread)
     return;
 
+  const auto t0 = std::chrono::steady_clock::now();
   m_gpu_mainloop.Wait();
+  const auto us = static_cast<u64>(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+          .count());
+  g_wuhu_flush_gpu_calls.fetch_add(1, std::memory_order_relaxed);
+  g_wuhu_flush_gpu_us.fetch_add(us, std::memory_order_relaxed);
 }
 
 void FifoManager::GpuMaySleep()

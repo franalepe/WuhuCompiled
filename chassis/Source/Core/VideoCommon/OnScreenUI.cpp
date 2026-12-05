@@ -52,8 +52,10 @@ struct WuhuOverlaySharedState
   bool fullscreen = false;
   bool show_fps = true;
   bool muted = false;
+  int volume = 100;
   int controller_mode = 1; // 1=PC, 2=Wiimote Real, 3=PepoMote
   int real_wiimote_count = 1;
+  bool attach_nunchuk = false;
   bool pepomote_running = false;
   bool pepomote_found = false;
   char status_msg[256] = "Listo para jugar";
@@ -80,25 +82,67 @@ constexpr unsigned int kActNetHost = 1u << 10;
 constexpr unsigned int kActNetJoin = 1u << 11;
 constexpr unsigned int kActOpenLauncher = 1u << 12;
 constexpr unsigned int kActExitDesktop = 1u << 13;
+constexpr unsigned int kActSetVolume = 1u << 14;
 
 std::mutex s_wuhu_overlay_mutex;
 WuhuOverlaySharedState s_wuhu_overlay;
 std::mutex s_active_ui_mutex;
 VideoCommon::OnScreenUI* s_active_onscreen_ui = nullptr;
 
-int ResolutionIndexFromScale(int scale)
+static constexpr int kWuhuResCount = 15;
+static constexpr std::array<const char*, kWuhuResCount> kWuhuResKeys = {
+    "auto",      "640x528",   "1280x720",  "1366x768",  "1600x900",
+    "1680x1050", "1920x1080", "1920x1200", "2560x1080", "2560x1440",
+    "3440x1440", "3200x1800", "3840x2160", "5120x2880", "7680x4320"};
+static constexpr std::array<int, kWuhuResCount> kWuhuResScales = {
+    0, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 6, 8, 12};
+static constexpr std::array<const char*, kWuhuResCount> kWuhuResLabels = {
+    "Auto (Ajustar a tu monitor)",
+    "480p Nativo Wii (640x528 — 1x)",
+    "720p HD (1280x720 — 2x)",
+    "768p Laptop HD (1366x768 — 2x)",
+    "900p HD+ (1600x900 — 2x)",
+    "1050p 16:10 (1680x1050 — 3x)",
+    "1080p Full HD (1920x1080 — 3x)",
+    "1200p 16:10 (1920x1200 — 3x)",
+    "1080p Ultrawide 21:9 (2560x1080 — 3x)",
+    "1440p Quad HD / 2K (2560x1440 — 4x)",
+    "1440p Ultrawide 21:9 (3440x1440 — 4x)",
+    "1800p QHD+ (3200x1800 — 5x)",
+    "2160p Ultra HD / 4K (3840x2160 — 6x)",
+    "2880p 5K (5120x2880 — 8x)",
+    "4320p 8K (7680x4320 — 12x)"};
+
+int ResolutionIndexFromKeyAndScale(const char* key, int scale)
 {
-  if (scale <= 1) return 0;
-  if (scale == 2) return 1;
-  if (scale == 3) return 2;
-  if (scale <= 5) return 3;
-  return 4;
+  if (key && *key)
+  {
+    for (int i = 0; i < kWuhuResCount; ++i)
+    {
+      if (std::strcmp(kWuhuResKeys[i], key) == 0)
+        return i;
+    }
+  }
+  if (scale <= 0) return 0;
+  if (scale == 1) return 1;
+  if (scale == 2) return 2;
+  if (scale == 3) return 6;
+  if (scale == 4) return 9;
+  if (scale == 5) return 11;
+  if (scale == 6) return 12;
+  if (scale == 8) return 13;
+  if (scale >= 12) return 14;
+  return 6;
 }
 
 int ScaleFromResolutionIndex(int idx)
 {
-  static constexpr std::array<int, 5> kScales = {1, 2, 3, 4, 6};
-  return kScales[std::clamp(idx, 0, 4)];
+  return kWuhuResScales[std::clamp(idx, 0, kWuhuResCount - 1)];
+}
+
+const char* KeyFromResolutionIndex(int idx)
+{
+  return kWuhuResKeys[std::clamp(idx, 0, kWuhuResCount - 1)];
 }
 
 int FpsIndexFromTarget(int hz)
@@ -210,8 +254,6 @@ void DrawWuhuInGameOverlay(float scale)
 
     if (snap.tab == 0)
     {
-      static constexpr const char* kResLabels[] = {
-          "1x Nativo Wii (480p)", "2x HD (720p)", "3x Full HD (1080p)", "4x Quad HD (1440p)", "6x Ultra HD (4K)"};
       static constexpr const char* kFpsLabels[] = {
           "60 FPS (Original)", "Auto (Hz del Monitor)", "90 FPS", "120 FPS", "144 FPS", "Ilimitado"};
       static constexpr const char* kAaLabels[] = {
@@ -221,8 +263,9 @@ void DrawWuhuInGameOverlay(float scale)
 
       ImGui::TextColored(ImVec4(0.00f, 0.56f, 0.78f, 1.00f), "Ajustes Visuales en Vivo");
       ImGui::Spacing();
-      ImGui::SetNextItemWidth(300.0f * s);
-      if (ImGui::Combo("Resolución Interna 3D", &snap.resolution_idx, kResLabels, 5))
+      ImGui::SetNextItemWidth(340.0f * s);
+      if (ImGui::Combo("Resolución de Monitor / 3D", &snap.resolution_idx, kWuhuResLabels.data(),
+                       kWuhuResCount))
         add_actions |= kActApplyGfx;
       ImGui::SetNextItemWidth(300.0f * s);
       if (ImGui::Combo("Fluidez / Interpolación FPS", &snap.fps_idx, kFpsLabels, 6))
@@ -246,6 +289,13 @@ void DrawWuhuInGameOverlay(float scale)
       ImGui::SameLine();
       if (ImGui::Checkbox("Silenciar Audio del Juego", &snap.muted))
         add_actions |= kActToggleMute;
+      ImGui::SetNextItemWidth(300.0f * s);
+      if (ImGui::SliderInt("Volumen del Juego", &snap.volume, 0, 100, "%d%%"))
+      {
+        if (snap.volume > 0 && snap.muted)
+          snap.muted = false;
+        add_actions |= kActSetVolume;
+      }
 
       ImGui::Spacing();
       ImGui::Separator();
@@ -305,6 +355,16 @@ void DrawWuhuInGameOverlay(float scale)
             add_actions |= kActLaunchPepo;
           ImGui::SameLine();
         }
+      }
+      if (snap.controller_mode == 1 || snap.controller_mode == 3)
+      {
+        if (ImGui::Checkbox("Conectar Nunchuk (Boxeo, Arco, Ciclismo, Moto de Agua)",
+                            &snap.attach_nunchuk))
+          add_actions |= kActApplyCtrl;
+        ImGui::TextColored(
+            ImVec4(0.38f, 0.46f, 0.54f, 1.0f),
+            "Déjalo desmarcado para Ping-Pong, Espada, Bolos, Golf, Baloncesto y Frisbee.");
+        ImGui::Spacing();
       }
       if (ImGui::Button("Recargar y Vincular Mandos Ahora", ImVec2(260.0f * s, 34.0f * s)))
         add_actions |= kActApplyCtrl;
@@ -371,8 +431,10 @@ void DrawWuhuInGameOverlay(float scale)
     s_wuhu_overlay.fullscreen = snap.fullscreen;
     s_wuhu_overlay.show_fps = snap.show_fps;
     s_wuhu_overlay.muted = snap.muted;
+    s_wuhu_overlay.volume = snap.volume;
     s_wuhu_overlay.controller_mode = snap.controller_mode;
     s_wuhu_overlay.real_wiimote_count = snap.real_wiimote_count;
+    s_wuhu_overlay.attach_nunchuk = snap.attach_nunchuk;
     std::memcpy(s_wuhu_overlay.nickname, snap.nickname, sizeof(snap.nickname));
     std::memcpy(s_wuhu_overlay.host_ip, snap.host_ip, sizeof(snap.host_ip));
     s_wuhu_overlay.netplay_port = snap.netplay_port;
@@ -394,14 +456,15 @@ bool WuhuOverlayIsOpen()
   return s_wuhu_overlay.open;
 }
 
-void WuhuOverlaySyncFromRuntime(int efb_scale, int interp_target, int msaa, bool ssaa, int aniso,
-                                bool vsync, bool fullscreen, bool show_fps, bool muted,
-                                int ctrl_mode, int real_count, bool pepo_running, bool pepo_found,
+void WuhuOverlaySyncFromRuntime(int efb_scale, const char* res_key, int interp_target, int msaa,
+                                bool ssaa, int aniso, bool vsync, bool fullscreen, bool show_fps,
+                                bool muted, int volume, int ctrl_mode, int real_count,
+                                bool attach_nunchuk, bool pepo_running, bool pepo_found,
                                 const char* status, const char* nick, const char* ip, int port,
                                 int game_idx)
 {
   std::lock_guard lk(s_wuhu_overlay_mutex);
-  s_wuhu_overlay.resolution_idx = ResolutionIndexFromScale(efb_scale);
+  s_wuhu_overlay.resolution_idx = ResolutionIndexFromKeyAndScale(res_key, efb_scale);
   s_wuhu_overlay.fps_idx = FpsIndexFromTarget(interp_target);
   if (ssaa)
     s_wuhu_overlay.aa_idx = 4;
@@ -418,8 +481,10 @@ void WuhuOverlaySyncFromRuntime(int efb_scale, int interp_target, int msaa, bool
   s_wuhu_overlay.fullscreen = fullscreen;
   s_wuhu_overlay.show_fps = show_fps;
   s_wuhu_overlay.muted = muted;
+  s_wuhu_overlay.volume = std::clamp(volume, 0, 100);
   s_wuhu_overlay.controller_mode = std::clamp(ctrl_mode, 1, 3);
   s_wuhu_overlay.real_wiimote_count = std::clamp(real_count, 1, 4);
+  s_wuhu_overlay.attach_nunchuk = attach_nunchuk;
   s_wuhu_overlay.pepomote_running = pepo_running;
   s_wuhu_overlay.pepomote_found = pepo_found;
   if (status)
@@ -443,11 +508,12 @@ void WuhuOverlayUpdateStatus(bool pepo_running, bool pepo_found, const char* sta
     std::snprintf(s_wuhu_overlay.status_msg, sizeof(s_wuhu_overlay.status_msg), "%s", status);
 }
 
-unsigned int WuhuOverlayPollActions(int* out_res_scale, int* out_fps_target, int* out_msaa,
-                                    bool* out_ssaa, int* out_aniso, bool* out_vsync,
-                                    int* out_ctrl_mode, int* out_real_count, int* out_net_game,
-                                    char* out_nick, int nick_cap, char* out_ip, int ip_cap,
-                                    int* out_port)
+unsigned int WuhuOverlayPollActions(int* out_res_scale, const char** out_res_key,
+                                    int* out_fps_target, int* out_msaa, bool* out_ssaa,
+                                    int* out_aniso, bool* out_vsync, int* out_volume,
+                                    int* out_ctrl_mode, int* out_real_count,
+                                    bool* out_attach_nunchuk, int* out_net_game, char* out_nick,
+                                    int nick_cap, char* out_ip, int ip_cap, int* out_port)
 {
   std::lock_guard lk(s_wuhu_overlay_mutex);
   const unsigned int acts = s_wuhu_overlay.pending_actions;
@@ -457,6 +523,8 @@ unsigned int WuhuOverlayPollActions(int* out_res_scale, int* out_fps_target, int
 
   if (out_res_scale)
     *out_res_scale = ScaleFromResolutionIndex(s_wuhu_overlay.resolution_idx);
+  if (out_res_key)
+    *out_res_key = KeyFromResolutionIndex(s_wuhu_overlay.resolution_idx);
   if (out_fps_target)
     *out_fps_target = TargetFromFpsIndex(s_wuhu_overlay.fps_idx);
   if (out_msaa && out_ssaa)
@@ -469,10 +537,14 @@ unsigned int WuhuOverlayPollActions(int* out_res_scale, int* out_fps_target, int
     *out_aniso = std::clamp(s_wuhu_overlay.aniso_idx, 0, 4);
   if (out_vsync)
     *out_vsync = s_wuhu_overlay.vsync;
+  if (out_volume)
+    *out_volume = std::clamp(s_wuhu_overlay.volume, 0, 100);
   if (out_ctrl_mode)
     *out_ctrl_mode = s_wuhu_overlay.controller_mode;
   if (out_real_count)
     *out_real_count = s_wuhu_overlay.real_wiimote_count;
+  if (out_attach_nunchuk)
+    *out_attach_nunchuk = s_wuhu_overlay.attach_nunchuk;
   if (out_net_game)
     *out_net_game = s_wuhu_overlay.netplay_game;
   if (out_nick && nick_cap > 0)

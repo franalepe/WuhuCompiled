@@ -27,10 +27,12 @@
 #include <windows.h>
 #include <climits>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <thread>
 
+#include "AudioCommon/AudioCommon.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/HW/Wiimote.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -42,17 +44,20 @@ extern std::atomic<bool> g_wuhu_window_minimized;
 
 extern void WuhuOverlaySetOpen(bool open);
 extern bool WuhuOverlayIsOpen();
-extern void WuhuOverlaySyncFromRuntime(int efb_scale, int interp_target, int msaa, bool ssaa,
-                                       int aniso, bool vsync, bool fullscreen, bool show_fps,
-                                       bool muted, int ctrl_mode, int real_count,
-                                       bool pepo_running, bool pepo_found, const char* status,
-                                       const char* nick, const char* ip, int port, int game_idx);
+extern void WuhuOverlaySyncFromRuntime(int efb_scale, const char* res_key, int interp_target,
+                                       int msaa, bool ssaa, int aniso, bool vsync, bool fullscreen,
+                                       bool show_fps, bool muted, int volume, int ctrl_mode,
+                                       int real_count, bool attach_nunchuk, bool pepo_running,
+                                       bool pepo_found, const char* status, const char* nick,
+                                       const char* ip, int port, int game_idx);
 extern void WuhuOverlayUpdateStatus(bool pepo_running, bool pepo_found, const char* status);
-extern unsigned int WuhuOverlayPollActions(int* out_res_scale, int* out_fps_target, int* out_msaa,
-                                           bool* out_ssaa, int* out_aniso, bool* out_vsync,
+extern unsigned int WuhuOverlayPollActions(int* out_res_scale, const char** out_res_key,
+                                           int* out_fps_target, int* out_msaa, bool* out_ssaa,
+                                           int* out_aniso, bool* out_vsync, int* out_volume,
                                            int* out_ctrl_mode, int* out_real_count,
-                                           int* out_net_game, char* out_nick, int nick_cap,
-                                           char* out_ip, int ip_cap, int* out_port);
+                                           bool* out_attach_nunchuk, int* out_net_game,
+                                           char* out_nick, int nick_cap, char* out_ip, int ip_cap,
+                                           int* out_port);
 extern void WuhuOverlayInputMouseWheel(float wheel_y);
 extern void WuhuOverlayInputChar(unsigned int ch);
 extern void WuhuOverlayInputKey(int nav_key, bool down);
@@ -89,6 +94,7 @@ constexpr unsigned int kActNetHost = 1u << 10;
 constexpr unsigned int kActNetJoin = 1u << 11;
 constexpr unsigned int kActOpenLauncher = 1u << 12;
 constexpr unsigned int kActExitDesktop = 1u << 13;
+constexpr unsigned int kActSetVolume = 1u << 14;
 
 fs::path WuhuExeDir()
 {
@@ -148,17 +154,22 @@ void WriteDsuConfig(const fs::path& config_dir)
   std::error_code ec;
   fs::create_directories(config_dir, ec);
   std::ofstream out(config_dir / "DSUClient.ini", std::ios::trunc);
-  if (!out)
-    return;
-  out << "[Servers]\n"
-      << "Servers = PepoMote\n"
-      << "[Server/PepoMote]\n"
-      << "Enabled = True\n"
-      << "Address = 127.0.0.1\n"
-      << "Port = 26760\n";
+  if (out)
+  {
+    out << "[Server]\n"
+        << "Enabled = True\n"
+        << "Entries = PepoMote:127.0.0.1:26760;\n";
+  }
+  const Config::Info<bool> dsu_enabled{{Config::System::DualShockUDPClient, "Server", "Enabled"},
+                                       false};
+  const Config::Info<std::string> dsu_entries{
+      {Config::System::DualShockUDPClient, "Server", "Entries"}, ""};
+  Config::SetBaseOrCurrent(dsu_enabled, true);
+  Config::SetBaseOrCurrent(dsu_entries, std::string("PepoMote:127.0.0.1:26760;"));
 }
 
-bool ApplyControllerModeIni(const fs::path& config_dir, int mode, int real_count)
+bool ApplyControllerModeIni(const fs::path& config_dir, int mode, int real_count,
+                            bool attach_nunchuk)
 {
   std::error_code ec;
   fs::create_directories(config_dir, ec);
@@ -196,15 +207,26 @@ bool ApplyControllerModeIni(const fs::path& config_dir, int mode, int real_count
         << "IMUGyroscope/Roll Right = `Gyro Roll Right`\n"
         << "IMUGyroscope/Yaw Left = `Gyro Yaw Left`\n"
         << "IMUGyroscope/Yaw Right = `Gyro Yaw Right`\n"
-        << "IMUIR/Enabled = True\n"
-        << "Options/MotionPlus = True\n"
-        << "Options/Extension = Nunchuk\n"
-        << "Nunchuk/Buttons/C = L1 | `DInput/0/Keyboard Mouse:LCONTROL`\n"
-        << "Nunchuk/Buttons/Z = L2 | `DInput/0/Keyboard Mouse:LSHIFT`\n"
-        << "Nunchuk/Stick/Up = `Left Y+` | `DInput/0/Keyboard Mouse:W`\n"
-        << "Nunchuk/Stick/Down = `Left Y-` | `DInput/0/Keyboard Mouse:S`\n"
-        << "Nunchuk/Stick/Left = `Left X-` | `DInput/0/Keyboard Mouse:A`\n"
-        << "Nunchuk/Stick/Right = `Left X+` | `DInput/0/Keyboard Mouse:D`\n";
+        << "IMUGyroscope/Dead Zone = 3.\n"
+        << "IMUGyroscope/Calibration Period = 0.\n"
+        << "IMUIR/Recenter = `Touch Button`\n"
+        << "Options/Battery = `Battery`\n"
+        << "Extension = " << (attach_nunchuk ? "Nunchuk" : "None") << "\n"
+        << "Extension/Attach MotionPlus = True\n"
+        << "Nunchuk/Buttons/C = `DInput/0/Keyboard Mouse:LCONTROL`\n"
+        << "Nunchuk/Buttons/Z = `DInput/0/Keyboard Mouse:LSHIFT`\n"
+        << "Nunchuk/Stick/Up = `DInput/0/Keyboard Mouse:W`\n"
+        << "Nunchuk/Stick/Down = `DInput/0/Keyboard Mouse:S`\n"
+        << "Nunchuk/Stick/Left = `DInput/0/Keyboard Mouse:A`\n"
+        << "Nunchuk/Stick/Right = `DInput/0/Keyboard Mouse:D`\n"
+        << "IRPassthrough/Enabled = True\n"
+        << "IRPassthrough/Object 1 X = (`Right X+`*32512 + `L2`*255)/32767 - (0.13 + `L3`*0.07 + `R3`*0.18 + `L3`*`R3`*0.09)/2*cos(((`Left X+` - 0.5)*3.14159))\n"
+        << "IRPassthrough/Object 1 Y = (`Right Y+`*32512 + `R2`*255)/32767 - (0.13 + `L3`*0.07 + `R3`*0.18 + `L3`*`R3`*0.09)/2*sin(((`Left X+` - 0.5)*3.14159))*1.3333\n"
+        << "IRPassthrough/Object 1 Size = if(`Right X-` > 0.999, 0, (1 + `L3` + `R3`*2)/15)\n"
+        << "IRPassthrough/Object 2 X = (`Right X+`*32512 + `L2`*255)/32767 + (0.13 + `L3`*0.07 + `R3`*0.18 + `L3`*`R3`*0.09)/2*cos(((`Left X+` - 0.5)*3.14159))\n"
+        << "IRPassthrough/Object 2 Y = (`Right Y+`*32512 + `R2`*255)/32767 + (0.13 + `L3`*0.07 + `R3`*0.18 + `L3`*`R3`*0.09)/2*sin(((`Left X+` - 0.5)*3.14159))*1.3333\n"
+        << "IRPassthrough/Object 2 Size = if(`Right X-` > 0.999, 0, (1 + `L3` + `R3`*2)/15)\n"
+        << "[Wiimote2]\nSource = 0\n[Wiimote3]\nSource = 0\n[Wiimote4]\nSource = 0\n";
     return true;
   }
 
@@ -235,12 +257,19 @@ bool ApplyControllerModeIni(const fs::path& config_dir, int mode, int real_count
           << "IR/Down = `Cursor Y+`\n"
           << "IR/Left = `Cursor X-`\n"
           << "IR/Right = `Cursor X+`\n"
-          << "Swing/Up = `I` | `Click 2`\n"
-          << "Swing/Down = `K` | `F`\n"
+          << "Swing/Up = `I`\n"
+          << "Swing/Down = `K`\n"
           << "Swing/Left = `J`\n"
           << "Swing/Right = `L`\n"
-          << "Options/MotionPlus = True\n"
-          << "Options/Extension = Nunchuk\n"
+          << "Swing/Forward = `F` | `Click 2`\n"
+          << "Swing/Backward = `R`\n"
+          << "Tilt/Left = `Q`\n"
+          << "Tilt/Right = `E`\n"
+          << "Shake/X = `F` | `Click 2`\n"
+          << "Shake/Y = `F` | `Click 2`\n"
+          << "Shake/Z = `F` | `Click 2`\n"
+          << "Extension = " << (attach_nunchuk ? "Nunchuk" : "None") << "\n"
+          << "Extension/Attach MotionPlus = True\n"
           << "Nunchuk/Buttons/C = `LCONTROL`\n"
           << "Nunchuk/Buttons/Z = `LSHIFT`\n"
           << "Nunchuk/Stick/Up = `W`\n"
@@ -256,9 +285,12 @@ bool ApplyControllerModeIni(const fs::path& config_dir, int mode, int real_count
   return true;
 }
 
-int ReadControllerModeIni(const fs::path& config_dir, int* out_real_count)
+int ReadControllerModeIni(const fs::path& config_dir, int* out_real_count,
+                          bool* out_attach_nunchuk)
 {
   *out_real_count = 1;
+  if (out_attach_nunchuk)
+    *out_attach_nunchuk = false;
   std::ifstream in(config_dir / "WiimoteNew.ini");
   if (!in)
     return 1;
@@ -275,6 +307,11 @@ int ReadControllerModeIni(const fs::path& config_dir, int* out_real_count)
       slot = (line.size() >= 10 && line[8] >= '1' && line[8] <= '4') ? (line[8] - '0') : 0;
     else if (slot == 1 && line.find("DSUClient/0/PepoMote") != std::string::npos)
       pepo = true;
+    else if (slot == 1 && line.starts_with("Extension ="))
+    {
+      if (out_attach_nunchuk)
+        *out_attach_nunchuk = (line.find("Nunchuk") != std::string::npos);
+    }
     else if (slot >= 1 && slot <= 4 && line.starts_with("Source"))
     {
       const auto pos = line.find('=');
@@ -290,6 +327,57 @@ int ReadControllerModeIni(const fs::path& config_dir, int* out_real_count)
   if (src1 == 2) return 2;
   if (pepo) return 3;
   return 1;
+}
+
+std::string ReadConfigIniResolutionKey(const fs::path& user_dir)
+{
+  std::ifstream in(user_dir / "config.ini");
+  if (!in)
+    return {};
+  std::string line;
+  while (std::getline(in, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.starts_with("resolution="))
+      return line.substr(11);
+  }
+  return {};
+}
+
+void PersistConfigIniResolutionKey(const fs::path& user_dir, const char* res_key)
+{
+  if (!res_key || !*res_key)
+    return;
+  const fs::path cfg_path = user_dir / "config.ini";
+  std::ifstream in(cfg_path);
+  if (!in)
+    return;
+  std::vector<std::string> lines;
+  std::string line;
+  bool replaced = false;
+  while (std::getline(in, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.starts_with("resolution="))
+    {
+      lines.push_back(std::string("resolution=") + res_key);
+      replaced = true;
+    }
+    else
+    {
+      lines.push_back(line);
+    }
+  }
+  in.close();
+  if (!replaced)
+    return;
+  std::ofstream out(cfg_path, std::ios::trunc);
+  if (!out)
+    return;
+  for (const auto& l : lines)
+    out << l << '\n';
 }
 
 void PersistGfxIni(const fs::path& config_dir, int efb_scale, int interp_target, int msaa,
@@ -408,6 +496,7 @@ private:
 
 PlatformWin32::~PlatformWin32()
 {
+  timeEndPeriod(1);
   if (m_hwnd)
     DestroyWindow(m_hwnd);
 }
@@ -572,14 +661,18 @@ void PlatformWin32::LoadLatestStateFromDirectory()
 void PlatformWin32::SyncOverlayFromCurrentState()
 {
   const fs::path config_dir = StringToPath(File::GetUserPath(D_CONFIG_IDX));
+  const fs::path user_dir = StringToPath(File::GetUserPath(D_USER_IDX));
   const fs::path exe_dir = WuhuExeDir();
   int real_cnt = 1;
-  const int ctrl_mode = ReadControllerModeIni(config_dir, &real_cnt);
+  bool attach_nunchuk = false;
+  const int ctrl_mode = ReadControllerModeIni(config_dir, &real_cnt, &attach_nunchuk);
+  const std::string res_key = ReadConfigIniResolutionKey(user_dir);
   const bool pepo_run = IsPepoMoteRunningW();
   const bool pepo_found = FindPepoMoteExeW(exe_dir).has_value();
 
   WuhuOverlaySyncFromRuntime(
       Config::Get(Config::GFX_EFB_SCALE),
+      res_key.empty() ? nullptr : res_key.c_str(),
       Config::Get(Config::GFX_ENHANCE_FRAME_INTERPOLATION_TARGET),
       static_cast<int>(Config::Get(Config::GFX_MSAA)),
       Config::Get(Config::GFX_SSAA),
@@ -588,7 +681,8 @@ void PlatformWin32::SyncOverlayFromCurrentState()
       m_fullscreen,
       Config::Get(Config::GFX_SHOW_FPS),
       Config::Get(Config::MAIN_AUDIO_MUTED),
-      ctrl_mode, real_cnt, pepo_run, pepo_found,
+      Config::Get(Config::MAIN_AUDIO_VOLUME),
+      ctrl_mode, real_cnt, attach_nunchuk, pepo_run, pepo_found,
       ctrl_mode == 3 ? "Perfil PepoMote listo (UDP 127.0.0.1:26760)"
                      : (ctrl_mode == 2 ? "Wiimote Bluetooth activo" : "Modo Teclado/Ratón/Mando PC"),
       nullptr, nullptr, 0, -1);
@@ -606,7 +700,13 @@ void PlatformWin32::ProcessOverlayActions()
 
   const fs::path exe_dir = WuhuExeDir();
   const fs::path config_dir = StringToPath(File::GetUserPath(D_CONFIG_IDX));
-  const fs::path user_dir = StringToPath(File::GetUserPath(D_USER_IDX));
+  fs::path user_dir = StringToPath(File::GetUserPath(D_USER_IDX));
+  {
+    std::wstring us = user_dir.wstring();
+    while (us.size() > 3 && (us.back() == L'\\' || us.back() == L'/'))
+      us.pop_back();
+    user_dir = fs::path(us);
+  }
   const fs::path root_dir =
       fs::is_directory(exe_dir.parent_path() / "extracted") ? exe_dir.parent_path() : exe_dir;
 
@@ -621,20 +721,24 @@ void PlatformWin32::ProcessOverlayActions()
   }
 
   int res_scale = 3;
+  const char* res_key = nullptr;
   int fps_target = 999;
   int msaa = 1;
   bool ssaa = false;
   int aniso = 2;
   bool vsync = false;
+  int volume = 100;
   int ctrl_mode = 1;
   int real_count = 1;
+  bool attach_nunchuk = false;
   int net_game = 1;
   char nick[64] = {};
   char ip[128] = {};
   int port = 2626;
   const unsigned int acts =
-      WuhuOverlayPollActions(&res_scale, &fps_target, &msaa, &ssaa, &aniso, &vsync, &ctrl_mode,
-                             &real_count, &net_game, nick, sizeof(nick), ip, sizeof(ip), &port);
+      WuhuOverlayPollActions(&res_scale, &res_key, &fps_target, &msaa, &ssaa, &aniso, &vsync,
+                             &volume, &ctrl_mode, &real_count, &attach_nunchuk, &net_game, nick,
+                             sizeof(nick), ip, sizeof(ip), &port);
   if (acts == 0)
     return;
 
@@ -649,6 +753,7 @@ void PlatformWin32::ProcessOverlayActions()
     Config::SetBaseOrCurrent(Config::GFX_VSYNC, vsync);
     PersistGfxIni(config_dir, res_scale, fps_target, msaa, ssaa, aniso, vsync,
                   Config::Get(Config::GFX_SHOW_FPS));
+    PersistConfigIniResolutionKey(user_dir, res_key);
     OSD::AddMessage("Gráficos aplicados en vivo", OSD::Duration::SHORT, OSD::Color::GREEN);
   }
   if (acts & kActToggleFullscreen)
@@ -663,8 +768,22 @@ void PlatformWin32::ProcessOverlayActions()
   }
   if (acts & kActToggleMute)
   {
-    const bool next_mute = !Config::Get(Config::MAIN_AUDIO_MUTED);
-    Config::SetBaseOrCurrent(Config::MAIN_AUDIO_MUTED, next_mute);
+    auto& system = Core::System::GetInstance();
+    AudioCommon::ToggleMuteVolume(system);
+    const bool now_muted = Config::Get(Config::MAIN_AUDIO_MUTED);
+    OSD::AddMessage(now_muted ? "Audio silenciado" : "Audio activado", OSD::Duration::SHORT,
+                    now_muted ? OSD::Color::YELLOW : OSD::Color::GREEN);
+    SyncOverlayFromCurrentState();
+  }
+  if (acts & kActSetVolume)
+  {
+    auto& system = Core::System::GetInstance();
+    const int clamped_vol = std::clamp(volume, 0, 100);
+    Config::SetBaseOrCurrent(Config::MAIN_AUDIO_VOLUME, clamped_vol);
+    if (clamped_vol > 0 && Config::Get(Config::MAIN_AUDIO_MUTED))
+      Config::SetBaseOrCurrent(Config::MAIN_AUDIO_MUTED, false);
+    AudioCommon::UpdateSoundStream(system);
+    SyncOverlayFromCurrentState();
   }
   if (acts & kActSaveState)
   {
@@ -676,16 +795,24 @@ void PlatformWin32::ProcessOverlayActions()
   }
   if (acts & kActLaunchPepo)
   {
-    ApplyControllerModeIni(config_dir, 3, real_count);
+    ApplyControllerModeIni(config_dir, 3, real_count, attach_nunchuk);
+    SetEnvironmentVariableW(L"PEPOMOTE_DOLPHIN_DIR", config_dir.wstring().c_str());
     if (auto pepo = FindPepoMoteExeW(exe_dir))
     {
       ShellExecuteW(m_hwnd, L"open", pepo->c_str(), nullptr, pepo->parent_path().c_str(), SW_SHOWNORMAL);
+      auto& system = Core::System::GetInstance();
+      {
+        const Core::CPUThreadGuard guard(system);
+        g_controller_interface.RefreshDevices();
+        Wiimote::LoadConfig();
+      }
       WuhuOverlayUpdateStatus(true, true, "PepoMote.exe lanzado y perfil DSU vinculado");
+      OSD::AddMessage("PepoMote.exe lanzado y vinculado", OSD::Duration::SHORT, OSD::Color::CYAN);
     }
   }
   if (acts & kActApplyCtrl)
   {
-    ApplyControllerModeIni(config_dir, ctrl_mode, real_count);
+    ApplyControllerModeIni(config_dir, ctrl_mode, real_count, attach_nunchuk);
     auto& system = Core::System::GetInstance();
     {
       const Core::CPUThreadGuard guard(system);
@@ -694,8 +821,12 @@ void PlatformWin32::ProcessOverlayActions()
       WiimoteReal::Refresh();
     }
     const char* msg = ctrl_mode == 3
-                          ? "PepoMote + MotionPlus recargado en caliente"
-                          : (ctrl_mode == 2 ? "Wiimote Bluetooth recargado" : "Modo PC recargado");
+                          ? (attach_nunchuk ? "PepoMote + Nunchuk recargado"
+                                            : "PepoMote + MotionPlus recargado (sin Nunchuk)")
+                          : (ctrl_mode == 2
+                                 ? "Wiimote Bluetooth recargado"
+                                 : (attach_nunchuk ? "Modo PC + Nunchuk recargado"
+                                                   : "Modo PC recargado (sin Nunchuk — listo para Ping-Pong)"));
     WuhuOverlayUpdateStatus(IsPepoMoteRunningW(), FindPepoMoteExeW(exe_dir).has_value(), msg);
     OSD::AddMessage(msg, OSD::Duration::SHORT, OSD::Color::CYAN);
   }
@@ -786,6 +917,7 @@ void PlatformWin32::ToggleFullscreen()
                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     m_fullscreen = true;
     m_window_fullscreen = true;
+    Config::SetBaseOrCurrent(Config::MAIN_FULLSCREEN, true);
     return;
   }
 
@@ -797,6 +929,7 @@ void PlatformWin32::ToggleFullscreen()
                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOZORDER);
   m_fullscreen = false;
   m_window_fullscreen = false;
+  Config::SetBaseOrCurrent(Config::MAIN_FULLSCREEN, false);
 }
 
 bool PlatformWin32::Init()
@@ -812,6 +945,8 @@ bool PlatformWin32::Init()
 
   if (Config::Get(Config::MAIN_DISABLE_SCREENSAVER))
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+
+  timeBeginPeriod(1);
 
   SyncOverlayFromCurrentState();
   OSD::AddMessage("Menú rápido en juego: pulsa [ESC] o [F2]", OSD::Duration::NORMAL,
@@ -1094,7 +1229,8 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
     }
     else if (command == ID_MUTE)
     {
-      Config::SetCurrent(Config::MAIN_AUDIO_MUTED, !Config::Get(Config::MAIN_AUDIO_MUTED));
+      AudioCommon::ToggleMuteVolume(system);
+      platform->SyncOverlayFromCurrentState();
     }
     else if (command == ID_FULLSCREEN)
     {

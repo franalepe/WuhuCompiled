@@ -103,7 +103,17 @@ void StaticRecompCore::SyncIn()
     m_guest.fast_page_table = m_fast_page_table.data();
 
   if (m_module && m_module->on_state_loaded)
-    m_module->on_state_loaded(&m_guest);
+  {
+    // Avoid executing serializing _mm_setcsr() on every burst when FPSCR rounding/flush
+    // bits haven't changed (~150K/sec on busy frames).
+    static thread_local u32 s_last_loaded_fpscr_mode = 0xFFFFFFFFu;
+    const u32 fpscr_mode = m_guest.fpscr & 0x00000007u;
+    if (fpscr_mode != s_last_loaded_fpscr_mode)
+    {
+      m_module->on_state_loaded(&m_guest);
+      s_last_loaded_fpscr_mode = fpscr_mode;
+    }
+  }
 }
 
 void StaticRecompCore::SyncOut()

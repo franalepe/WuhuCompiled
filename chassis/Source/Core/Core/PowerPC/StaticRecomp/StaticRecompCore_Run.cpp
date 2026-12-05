@@ -12,11 +12,32 @@
 #include "Core/Config/ConfigManager.h"
 #include "Core/HW/SystemTimers.h"
 
+#include "Common/CommonPaths.h"
+#include "Common/FileUtil.h"
+#include "VideoCommon/PerformanceMetrics.h"
+
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
+
+extern std::atomic<u64> g_wuhu_ct_work_us;
+extern std::atomic<u64> g_wuhu_ct_slowest_ev_us;
+extern std::atomic<const char*> g_wuhu_ct_slowest_ev_name;
+extern std::atomic<u64> g_wuhu_efb_fast_hits;
+extern std::atomic<u64> g_wuhu_efb_block_calls;
+extern std::atomic<u64> g_wuhu_efb_block_us;
+extern std::atomic<u64> g_wuhu_flush_gpu_calls;
+extern std::atomic<u64> g_wuhu_flush_gpu_us;
+extern std::atomic<u64> g_wuhu_ext_read_calls;
+extern std::atomic<u64> g_wuhu_ext_write_calls;
+extern std::atomic<u64> g_wuhu_ext_mmio_us;
+extern std::atomic<u32> g_wuhu_last_mmio_addr;
+extern std::atomic<u64> g_wuhu_gp_flush_calls;
+extern std::atomic<u64> g_wuhu_gp_flush_us;
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -63,6 +84,20 @@ void LaunchSelected2In1Game(bool is_resort)
   }
 }
 #endif
+
+inline u64 ComputeQuickGuestSig(const CPUState& guest) noexcept
+{
+  u64 sig = (static_cast<u64>(guest.ctr) << 32) ^ guest.lr;
+  sig = ((sig << 13) | (sig >> 51)) ^ guest.cr;
+  const u64* gpr64 = reinterpret_cast<const u64*>(guest.gpr);
+  for (u32 i = 0; i < 16; ++i)
+  {
+    u64 w = 0;
+    std::memcpy(&w, &gpr64[i], sizeof(w));
+    sig = ((sig << 7) | (sig >> 57)) ^ w;
+  }
+  return sig;
+}
 
 // Hash completo de los 32 GPRs + CTR + LR + CR + fpr[0..1].
 // Garantiza 0% de falsos positivos en bucles for/while activos de CPU o FPU,
@@ -161,9 +196,23 @@ void StaticRecompCore::Run()
     return v && *v && *v != '0';
   }();
   const auto fast_dispatchable_at = [this](u32 address) {
+    if (!m_module_active)
+      return false;
+    if (m_failed_chunks == 0 && !m_has_rel_modules && m_forced_fallback_ranges.empty() &&
+        m_verifications > 0 && m_module && m_module->num_code_ranges > 0)
+    {
+      const u32 norm = NormalizeGuestCodeAddress(address, m_lookup_ram_size, m_lookup_exram_size);
+      for (u32 i = 0; i < m_module->num_code_ranges; ++i)
+      {
+        const auto& r = m_module->code_ranges[i];
+        if (norm >= r.start && norm < r.end)
+          return true;
+      }
+      return false;
+    }
     if (!m_forced_fallback_ranges.empty())
       return FastDispatchableAt(address);
-    if (!m_module_active || m_chunk_lookup_table.empty())
+    if (m_chunk_lookup_table.empty())
       return false;
 
     address = NormalizeGuestCodeAddress(address, m_lookup_ram_size, m_lookup_exram_size);
@@ -220,14 +269,123 @@ void StaticRecompCore::Run()
   u64 last_diag_cycles = 0;
 
   u32 spin_anchor_pc = 0;
+  u64 spin_anchor_quick_sig = 0;
   u64 spin_anchor_hash = 0;
   bool spin_anchor_hash_valid = false;
   u32 invariant_spin_hits = 0;
+  u64 wuhu_fb_outer_calls = 0;
+
+  FilePtr wuhu_perf_log(std::fopen((File::GetUserPath(D_LOGS_IDX) + "wuhu_perf_diag.log").c_str(), "w"));
+  if (wuhu_perf_log)
+  {
+    std::fprintf(wuhu_perf_log.get(), "# WuhuCompiled slowdown diagnostics (logs when speed < 97%%)\n");
+    std::fflush(wuhu_perf_log.get());
+  }
+  auto wuhu_prev_time = std::chrono::steady_clock::now();
+  u64 wuhu_prev_native = m_native_dispatches;
+  u64 wuhu_prev_fb_steps = m_fallback_steps;
+  u64 wuhu_prev_hook_fb = m_hook_fallback_instructions;
+  u64 wuhu_prev_cycles = m_charged_cycles;
+  u64 wuhu_prev_ct_us = g_wuhu_ct_work_us.load(std::memory_order_relaxed);
+  u64 wuhu_prev_efb_fast = g_wuhu_efb_fast_hits.load(std::memory_order_relaxed);
+  u64 wuhu_prev_efb_blk = g_wuhu_efb_block_calls.load(std::memory_order_relaxed);
+  u64 wuhu_prev_efb_blk_us = g_wuhu_efb_block_us.load(std::memory_order_relaxed);
+  u64 wuhu_prev_flush = g_wuhu_flush_gpu_calls.load(std::memory_order_relaxed);
+  u64 wuhu_prev_flush_us = g_wuhu_flush_gpu_us.load(std::memory_order_relaxed);
+  u64 wuhu_prev_ext_r = g_wuhu_ext_read_calls.load(std::memory_order_relaxed);
+  u64 wuhu_prev_ext_w = g_wuhu_ext_write_calls.load(std::memory_order_relaxed);
+  u64 wuhu_prev_mmio_us = g_wuhu_ext_mmio_us.load(std::memory_order_relaxed);
+  u64 wuhu_prev_gp_calls = g_wuhu_gp_flush_calls.load(std::memory_order_relaxed);
+  u64 wuhu_prev_gp_us = g_wuhu_gp_flush_us.load(std::memory_order_relaxed);
+  u64 wuhu_fb_us_acc = 0;
+  u64 wuhu_native_us_acc = 0;
+  u64 wuhu_idle_hits = 0;
+  u32 wuhu_sample_pc = 0;
+  int wuhu_diag_tick = 0;
 
   while (*state_ptr == CPU::State::Running)
   {
     core_timing.Advance();
     m_module_active = (m_module != nullptr);
+
+    if ((++wuhu_diag_tick & 511) == 0 && wuhu_perf_log)
+    {
+      const auto now = std::chrono::steady_clock::now();
+      const auto window_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - wuhu_prev_time).count();
+      if (window_ms >= 400)
+      {
+        const double speed = m_system.GetPerfMetrics().GetSpeed();
+        const u64 cur_ct_us = g_wuhu_ct_work_us.load(std::memory_order_relaxed);
+        const u64 cur_efb_fast = g_wuhu_efb_fast_hits.load(std::memory_order_relaxed);
+        const u64 cur_efb_blk = g_wuhu_efb_block_calls.load(std::memory_order_relaxed);
+        const u64 cur_efb_blk_us = g_wuhu_efb_block_us.load(std::memory_order_relaxed);
+        const u64 cur_flush = g_wuhu_flush_gpu_calls.load(std::memory_order_relaxed);
+        const u64 cur_flush_us = g_wuhu_flush_gpu_us.load(std::memory_order_relaxed);
+        const u64 cur_ext_r = g_wuhu_ext_read_calls.load(std::memory_order_relaxed);
+        const u64 cur_ext_w = g_wuhu_ext_write_calls.load(std::memory_order_relaxed);
+        const u64 cur_mmio_us = g_wuhu_ext_mmio_us.load(std::memory_order_relaxed);
+        const u64 cur_gp_calls = g_wuhu_gp_flush_calls.load(std::memory_order_relaxed);
+        const u64 cur_gp_us = g_wuhu_gp_flush_us.load(std::memory_order_relaxed);
+        const u64 slow_ev_us = g_wuhu_ct_slowest_ev_us.exchange(0, std::memory_order_relaxed);
+        const char* slow_ev_name = g_wuhu_ct_slowest_ev_name.exchange("", std::memory_order_relaxed);
+
+        if (speed > 0.05 && speed < 0.97)
+        {
+          const double fps = m_system.GetPerfMetrics().GetFPS();
+          std::fprintf(
+              wuhu_perf_log.get(),
+              "[%lldms] speed=%.1f%% fps=%.1f | native=%.1fms disp=%llu Mcyc=%.1f hotPC=0x%08X | "
+              "fb=%.1fms steps=%llu hookFB=%llu | ctWork=%.1fms slowEv=%s(%.2fms) | "
+              "mmioR=%llu mmioW=%llu mmio=%.2fms last=0x%08X | gp=%llu(%.2fms) | efbFast=%llu efbBlk=%llu(%.2fms) | "
+              "flushGPU=%llu(%.2fms) idle=%llu\n",
+              static_cast<long long>(window_ms), speed * 100.0, fps,
+              static_cast<double>(wuhu_native_us_acc) / 1000.0,
+              static_cast<unsigned long long>(m_native_dispatches - wuhu_prev_native),
+              static_cast<double>(m_charged_cycles - wuhu_prev_cycles) / 1000000.0,
+              wuhu_sample_pc,
+              static_cast<double>(wuhu_fb_us_acc) / 1000.0,
+              static_cast<unsigned long long>(m_fallback_steps - wuhu_prev_fb_steps),
+              static_cast<unsigned long long>(m_hook_fallback_instructions - wuhu_prev_hook_fb),
+              static_cast<double>(cur_ct_us - wuhu_prev_ct_us) / 1000.0,
+              (slow_ev_name && *slow_ev_name) ? slow_ev_name : "none",
+              static_cast<double>(slow_ev_us) / 1000.0,
+              static_cast<unsigned long long>(cur_ext_r - wuhu_prev_ext_r),
+              static_cast<unsigned long long>(cur_ext_w - wuhu_prev_ext_w),
+              static_cast<double>(cur_mmio_us - wuhu_prev_mmio_us) / 1000.0,
+              g_wuhu_last_mmio_addr.load(std::memory_order_relaxed),
+              static_cast<unsigned long long>(cur_gp_calls - wuhu_prev_gp_calls),
+              static_cast<double>(cur_gp_us - wuhu_prev_gp_us) / 1000.0,
+              static_cast<unsigned long long>(cur_efb_fast - wuhu_prev_efb_fast),
+              static_cast<unsigned long long>(cur_efb_blk - wuhu_prev_efb_blk),
+              static_cast<double>(cur_efb_blk_us - wuhu_prev_efb_blk_us) / 1000.0,
+              static_cast<unsigned long long>(cur_flush - wuhu_prev_flush),
+              static_cast<double>(cur_flush_us - wuhu_prev_flush_us) / 1000.0,
+              static_cast<unsigned long long>(wuhu_idle_hits));
+          std::fflush(wuhu_perf_log.get());
+        }
+
+        wuhu_prev_time = now;
+        wuhu_prev_native = m_native_dispatches;
+        wuhu_prev_fb_steps = m_fallback_steps;
+        wuhu_prev_hook_fb = m_hook_fallback_instructions;
+        wuhu_prev_cycles = m_charged_cycles;
+        wuhu_prev_ct_us = cur_ct_us;
+        wuhu_prev_efb_fast = cur_efb_fast;
+        wuhu_prev_efb_blk = cur_efb_blk;
+        wuhu_prev_efb_blk_us = cur_efb_blk_us;
+        wuhu_prev_flush = cur_flush;
+        wuhu_prev_flush_us = cur_flush_us;
+        wuhu_prev_ext_r = cur_ext_r;
+        wuhu_prev_ext_w = cur_ext_w;
+        wuhu_prev_mmio_us = cur_mmio_us;
+        wuhu_prev_gp_calls = cur_gp_calls;
+        wuhu_prev_gp_us = cur_gp_us;
+        wuhu_fb_us_acc = 0;
+        wuhu_native_us_acc = 0;
+        wuhu_idle_hits = 0;
+      }
+    }
 
     if (s_diag_enabled)
     {
@@ -264,9 +422,13 @@ void StaticRecompCore::Run()
     {
       // MSR.FP needs no gate here: generated FPU instructions raise the
       // FP-unavailable exception themselves (ppc_fp_available).
-      if (m_module_active && DispatchableAt(ppc.pc) &&
+      if (m_module_active && (fast_dispatchable_at(ppc.pc) || DispatchableAt(ppc.pc)) &&
           !(m_guest.host_call && IsHostCallAddress(ppc.pc)))
       {
+        const bool sample_native_time = ((m_bursts & 63u) == 0u);
+        const auto wuhu_native_t0 = sample_native_time
+                                        ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
         SyncIn();
         m_guest.pc = NormalizeGuestCodeAddress(m_guest.pc, m_guest.ram_size, m_guest.exram_size);
         ppc.pc = m_guest.pc;
@@ -338,6 +500,15 @@ void StaticRecompCore::Run()
           }
 
           m_guest.pc = linked_dispatch_address;
+          const s64 max_burst =
+              (spin_anchor_hash_valid && linked_dispatch_address == spin_anchor_pc) ? 512 : 8192;
+          const s64 native_budget =
+              (!lockstep_enabled && m_forced_fallback_ranges.empty() && !m_has_rel_modules &&
+               !m_collect_dispatch_samples && !dispatch_trace && !m_guest.host_call &&
+               m_failed_chunks == 0 && m_verifications > 0)
+                  ? std::max<s64>(1, std::min<s64>(ppc.downcount, max_burst))
+                  : 0;
+          m_guest.cycle_budget = native_budget;
           m_module->dispatch(&m_guest, linked_dispatch_address);
           FlushGuestGatherPipeIfPending();
           if (m_has_rel_modules)
@@ -369,25 +540,37 @@ void StaticRecompCore::Run()
 
           if (!trigger_idle)
           {
+            const bool budget_exhausted =
+                (native_budget > 0 && effective_charge >= static_cast<u64>(native_budget));
             if ((m_guest.msr & 0x8000u) != 0 &&
-                (m_guest.pc == linked_dispatch_address || m_guest.pc == spin_anchor_pc))
+                (m_guest.pc == linked_dispatch_address || m_guest.pc == spin_anchor_pc ||
+                 budget_exhausted))
             {
-              const u64 current_hash = ComputeFullGuestFingerprint(m_guest);
-              if (m_guest.pc == spin_anchor_pc && spin_anchor_hash_valid &&
-                  current_hash == spin_anchor_hash)
+              const u64 quick_sig = ComputeQuickGuestSig(m_guest);
+              if (m_guest.pc == spin_anchor_pc && quick_sig == spin_anchor_quick_sig)
               {
-                if (++invariant_spin_hits >= 4)
+                const u64 current_hash = ComputeFullGuestFingerprint(m_guest);
+                if (spin_anchor_hash_valid && current_hash == spin_anchor_hash)
                 {
-                  trigger_idle = true;
+                  if (++invariant_spin_hits >= 1)
+                  {
+                    trigger_idle = true;
+                    invariant_spin_hits = 0;
+                    spin_anchor_hash_valid = false;
+                  }
+                }
+                else
+                {
+                  spin_anchor_hash = current_hash;
+                  spin_anchor_hash_valid = true;
                   invariant_spin_hits = 0;
-                  spin_anchor_hash_valid = false;
                 }
               }
               else
               {
                 spin_anchor_pc = m_guest.pc;
-                spin_anchor_hash = current_hash;
-                spin_anchor_hash_valid = true;
+                spin_anchor_quick_sig = quick_sig;
+                spin_anchor_hash_valid = false;
                 invariant_spin_hits = 0;
               }
             }
@@ -397,6 +580,7 @@ void StaticRecompCore::Run()
               if ((burst_dispatch_count & 15u) == 0u && m_guest.pc <= linked_dispatch_address)
               {
                 spin_anchor_pc = m_guest.pc;
+                spin_anchor_quick_sig = ComputeQuickGuestSig(m_guest);
                 spin_anchor_hash_valid = false;
               }
             }
@@ -404,6 +588,7 @@ void StaticRecompCore::Run()
 
           if (trigger_idle)
           {
+            ++wuhu_idle_hits;
             m_system.GetCoreTiming().Idle();
             ppc.downcount = 0;
             invariant_spin_hits = 0;
@@ -430,7 +615,16 @@ void StaticRecompCore::Run()
         } while (m_module_active && fast_dispatchable_at(m_guest.pc) &&
                  !(m_guest.host_call && IsHostCallAddress(m_guest.pc)) && ppc.downcount > 0 &&
                  *state_ptr == CPU::State::Running);
+        if ((m_native_dispatches & 1023u) == 0u)
+          wuhu_sample_pc = m_guest.pc;
         SyncOut();
+        if (sample_native_time)
+        {
+          wuhu_native_us_acc += static_cast<u64>(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::steady_clock::now() - wuhu_native_t0)
+                  .count()) * 64u;
+        }
         if ((ppc.Exceptions & SYNC_EXCEPTION_MASK) != 0)
           power_pc.CheckExceptions();
         else if ((ppc.Exceptions & EXCEPTION_EXTERNAL_INT) != 0 && ppc.msr.EE &&
@@ -439,6 +633,10 @@ void StaticRecompCore::Run()
       }
       else
       {
+        const bool sample_fb_time = ((wuhu_fb_outer_calls++ & 63u) == 0u);
+        const auto wuhu_fb_t0 = sample_fb_time
+                                    ? std::chrono::steady_clock::now()
+                                    : std::chrono::steady_clock::time_point{};
         if (m_module && std::strncmp(m_module->game_id, "RZTE", 4) == 0 && ppc.pc == 0x8005AD30u)
         {
           ppc.gpr[3] = 1u;
@@ -501,8 +699,12 @@ void StaticRecompCore::Run()
         // interrupts are delivered at slice start, as in Interpreter::Run.
         if ((m_module_active && IsForcedFallbackAddress(ppc.pc)) || ppc.pc < 0x3000u)
         {
-          ppc.downcount -= interpreter.SingleStepInner();
-          ++m_fallback_steps;
+          do
+          {
+            ppc.downcount -= interpreter.SingleStepInner();
+            ++m_fallback_steps;
+          } while (((m_module_active && IsForcedFallbackAddress(ppc.pc)) || ppc.pc < 0x3000u) &&
+                   ppc.downcount > 0 && *state_ptr == CPU::State::Running);
         }
         else if (m_fallback_jit)
         {
@@ -517,6 +719,13 @@ void StaticRecompCore::Run()
           } while (!(m_module_active && DispatchableAt(ppc.pc)) &&
                    !IsHostCallAddress(ppc.pc) && ppc.downcount > 0 &&
                    *state_ptr == CPU::State::Running);
+        }
+        if (sample_fb_time)
+        {
+          wuhu_fb_us_acc += static_cast<u64>(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::steady_clock::now() - wuhu_fb_t0)
+                  .count()) * 64u;
         }
       }
     } while (ppc.downcount > 0 && *state_ptr == CPU::State::Running);

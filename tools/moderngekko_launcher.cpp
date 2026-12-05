@@ -7,6 +7,7 @@
 #include "DiscIO/DiscExtractor.h"
 #include "DiscIO/Filesystem.h"
 #include "DiscIO/Volume.h"
+#include "Common/HttpRequest.h"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -994,14 +995,18 @@ std::optional<fs::path> FindPepoMoteExecutable(const fs::path& release_directory
 {
   std::error_code ec;
   std::vector<fs::path> candidates;
+  candidates.push_back(release_directory / "PepoMote.exe");
+  candidates.push_back(release_directory.parent_path() / "PepoMote.exe");
   if (const char* user_profile = std::getenv("USERPROFILE"))
   {
     candidates.push_back(fs::path(user_profile) / "Desktop" / "PepoMote.exe");
     candidates.push_back(fs::path(user_profile) / "OneDrive" / "Desktop" / "PepoMote.exe");
+    candidates.push_back(fs::path(user_profile) / "Downloads" / "PepoMote.exe");
+    candidates.push_back(fs::path(user_profile) / "Desktop" / "04_Herramientas_y_Utilidades" /
+                         "PepoMote.exe");
   }
   candidates.push_back("C:\\Users\\Frank\\Desktop\\PepoMote.exe");
-  candidates.push_back(release_directory / "PepoMote.exe");
-  candidates.push_back(release_directory.parent_path() / "PepoMote.exe");
+  candidates.push_back("C:\\Users\\Frank\\Desktop\\04_Herramientas_y_Utilidades\\PepoMote.exe");
 
   for (const fs::path& p : candidates)
   {
@@ -1060,6 +1065,405 @@ bool LaunchPepoMoteProcess(const fs::path& pepomote_exe, const fs::path& user_di
   }
 #endif
   return false;
+}
+
+constexpr const char* WUHU_APP_VERSION = "v1.0.1";
+constexpr const char* WUHU_LOCAL_CHANGELOG =
+    "v1.0.1\n"
+    "- Rendimiento CPU: ráfagas internas de hasta 2048 ciclos con ventana limpia en las 3 DLLs,\n"
+    "  firma rápida de registros y loteo de vectores de excepción (<0x3000) para clavar el 100%.\n"
+    "- Interpolación sin ghosting: bloqueo de UI/texto estático y muestreo puntual de vectores\n"
+    "  de movimiento, eliminando el efecto fantasma en el puntero y letras del menú.\n"
+    "- Resoluciones y Menú ESC/F2: escalas Auto, 900p (1600x900) y 1800p + Silenciar/Volumen\n"
+    "  reparados + pestaña Actualiz. e instalador automático de PepoMote en 1 clic.\n\n"
+    "v1.0.0\n"
+    "- Lanzamiento inicial: recompilación estática de Wii Sports (RSPE01), Wii Sports Resort\n"
+    "  (RZTE01) y Selector 2-en-1 (SP2E01) con interpolación Vulkan >60 FPS, caché sombra EFB\n"
+    "  lock-free y extractor 3-en-1 autónomo.";
+
+std::array<int, 3> ParseSemverParts(std::string_view ver)
+{
+  while (!ver.empty() && (ver.front() == 'v' || ver.front() == 'V' || ver.front() == ' '))
+    ver.remove_prefix(1);
+  std::array<int, 3> out{0, 0, 0};
+  int part = 0;
+  int val = 0;
+  bool has_digit = false;
+  for (char c : ver)
+  {
+    if (c >= '0' && c <= '9')
+    {
+      val = val * 10 + (c - '0');
+      has_digit = true;
+    }
+    else if (c == '.' && part < 2)
+    {
+      out[part++] = has_digit ? val : 0;
+      val = 0;
+      has_digit = false;
+    }
+    else
+    {
+      break;
+    }
+  }
+  if (part < 3 && has_digit)
+    out[part] = val;
+  return out;
+}
+
+int CompareSemver(std::string_view a, std::string_view b)
+{
+  const auto pa = ParseSemverParts(a);
+  const auto pb = ParseSemverParts(b);
+  for (int i = 0; i < 3; ++i)
+  {
+    if (pa[i] != pb[i])
+      return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+std::string ExtractJsonStringField(std::string_view json, std::string_view key, size_t start_pos = 0)
+{
+  const std::string needle = "\"" + std::string(key) + "\"";
+  size_t pos = json.find(needle, start_pos);
+  if (pos == std::string_view::npos)
+    return {};
+  pos = json.find(':', pos + needle.size());
+  if (pos == std::string_view::npos)
+    return {};
+  pos++;
+  while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n'))
+    pos++;
+  if (pos >= json.size() || json[pos] != '"')
+    return {};
+  pos++;
+
+  std::string result;
+  for (; pos < json.size(); ++pos)
+  {
+    const char c = json[pos];
+    if (c == '"')
+      break;
+    if (c == '\\' && pos + 1 < json.size())
+    {
+      const char esc = json[++pos];
+      switch (esc)
+      {
+      case '"': result.push_back('"'); break;
+      case '\\': result.push_back('\\'); break;
+      case '/': result.push_back('/'); break;
+      case 'n': result.push_back('\n'); break;
+      case 'r': break;
+      case 't': result.push_back('\t'); break;
+      default: result.push_back(esc); break;
+      }
+    }
+    else
+    {
+      result.push_back(c);
+    }
+  }
+  return result;
+}
+
+std::string FindReleaseAssetUrl(std::string_view json, std::string_view match_suffix)
+{
+  size_t search = 0;
+  const std::string needle = "\"browser_download_url\"";
+  while (true)
+  {
+    const size_t pos = json.find(needle, search);
+    if (pos == std::string_view::npos)
+      break;
+    const std::string url = ExtractJsonStringField(json, "browser_download_url", pos);
+    if (!url.empty() && url.size() >= match_suffix.size() &&
+        url.compare(url.size() - match_suffix.size(), match_suffix.size(), match_suffix) == 0)
+    {
+      return url;
+    }
+    search = pos + needle.size();
+  }
+  return {};
+}
+
+struct UpdateState
+{
+  std::mutex mutex;
+  std::atomic<bool> checking{false};
+  std::atomic<bool> downloading{false};
+  std::atomic<bool> checked_once{false};
+  std::atomic<bool> update_available{false};
+  std::atomic<bool> restart_requested{false};
+  std::atomic<float> progress{0.0f};
+  std::string latest_tag;
+  std::string release_title;
+  std::string release_notes;
+  std::string download_url;
+  std::string status = "Listo para comprobar actualizaciones en GitHub.";
+  std::string error;
+};
+
+void CheckForUpdatesWorker(UpdateState* st)
+{
+  st->checking = true;
+  {
+    std::lock_guard lock(st->mutex);
+    st->error.clear();
+    st->status = "Consultando ultima version en GitHub (franalepe/WuhuCompiled)...";
+  }
+
+  Common::HttpRequest req(std::chrono::milliseconds{8000});
+  req.FollowRedirects(8);
+  const auto resp = req.Get(
+      "https://api.github.com/repos/franalepe/WuhuCompiled/releases/latest",
+      {{"User-Agent", "WuhuCompiled-Launcher"}, {"Accept", "application/vnd.github+json"}});
+
+  if (!resp || resp->empty())
+  {
+    std::lock_guard lock(st->mutex);
+    st->error = "No se pudo consultar GitHub Releases (sin conexion o limite de API).";
+    st->status = "Modo sin conexion — mostrando registro local.";
+    st->checking = false;
+    st->checked_once = true;
+    return;
+  }
+
+  const std::string json(reinterpret_cast<const char*>(resp->data()), resp->size());
+  const std::string tag = ExtractJsonStringField(json, "tag_name");
+  const std::string name = ExtractJsonStringField(json, "name");
+  const std::string body = ExtractJsonStringField(json, "body");
+  const std::string zip_url = FindReleaseAssetUrl(json, ".zip");
+
+  std::lock_guard lock(st->mutex);
+  if (tag.empty())
+  {
+    st->error = "Respuesta invalida de GitHub Releases.";
+    st->checking = false;
+    st->checked_once = true;
+    return;
+  }
+
+  st->latest_tag = tag;
+  st->release_title = name;
+  st->release_notes = body;
+  st->download_url = zip_url;
+  const bool newer = CompareSemver(tag, WUHU_APP_VERSION) > 0;
+  st->update_available = newer;
+  st->status = newer ? ("Nueva version disponible: " + tag)
+                     : ("Tu instalacion esta al dia (" + std::string(WUHU_APP_VERSION) + ")");
+  st->checked_once = true;
+  st->checking = false;
+}
+
+void ApplyAppUpdateWorker(UpdateState* st, fs::path project_root)
+{
+  std::string zip_url;
+  std::string tag;
+  {
+    std::lock_guard lock(st->mutex);
+    zip_url = st->download_url;
+    tag = st->latest_tag;
+  }
+  if (zip_url.empty())
+    return;
+
+  st->downloading = true;
+  st->progress = 0.0f;
+  {
+    std::lock_guard lock(st->mutex);
+    st->error.clear();
+    st->status = "Descargando WuhuCompiled " + tag + "...";
+  }
+
+  Common::HttpRequest req(std::chrono::milliseconds{20000},
+                          [st](s64 dltotal, s64 dlnow, s64, s64)
+                          {
+                            if (dltotal > 0)
+                              st->progress = std::clamp(static_cast<float>(dlnow) / static_cast<float>(dltotal), 0.0f, 1.0f);
+                            return true;
+                          });
+  req.FollowRedirects(8);
+  const auto zip_data = req.Get(zip_url, {{"User-Agent", "WuhuCompiled-Launcher"}});
+  if (!zip_data || zip_data->empty())
+  {
+    std::lock_guard lock(st->mutex);
+    st->error = "Error descargando el paquete desde GitHub Releases.";
+    st->downloading = false;
+    return;
+  }
+
+  const fs::path zip_path = project_root / "_wuhu_update.zip";
+  {
+    std::ofstream out(zip_path, std::ios::binary | std::ios::trunc);
+    if (!out)
+    {
+      std::lock_guard lock(st->mutex);
+      st->error = "No se pudo escribir el archivo temporal de actualizacion.";
+      st->downloading = false;
+      return;
+    }
+    out.write(reinterpret_cast<const char*>(zip_data->data()),
+              static_cast<std::streamsize>(zip_data->size()));
+  }
+
+#if defined(_WIN32)
+  wchar_t exe_buf[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+  const fs::path exe_path(exe_buf);
+  const fs::path ps_path = project_root / "_apply_update.ps1";
+  {
+    std::ofstream ps(ps_path, std::ios::binary | std::ios::trunc);
+    ps << "param([int]$TargetPid, [string]$ZipPath, [string]$RootDir, [string]$ExePath)\n"
+       << "Wait-Process -Id $TargetPid -Timeout 30 -ErrorAction SilentlyContinue\n"
+       << "Start-Sleep -Milliseconds 350\n"
+       << "$tmp = Join-Path $RootDir '_wuhu_update_tmp'\n"
+       << "if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }\n"
+       << "Expand-Archive -Path $ZipPath -DestinationPath $tmp -Force\n"
+       << "$src = $tmp\n"
+       << "$nested = Get-ChildItem $tmp -Directory | Select-Object -First 1\n"
+       << "if ($nested -and (Test-Path (Join-Path $nested.FullName 'WuhuCompiled.exe'))) { $src = $nested.FullName }\n"
+       << "Get-ChildItem $src | ForEach-Object {\n"
+       << "  if ($_.Name -eq 'port_pc') {\n"
+       << "    $dstPort = Join-Path $RootDir 'port_pc'\n"
+       << "    New-Item -ItemType Directory -Path $dstPort -Force | Out-Null\n"
+       << "    Get-ChildItem $_.FullName | ForEach-Object {\n"
+       << "      if ($_.Name -ne 'user') { Copy-Item $_.FullName -Destination $dstPort -Recurse -Force }\n"
+       << "    }\n"
+       << "  } else {\n"
+       << "    Copy-Item $_.FullName -Destination $RootDir -Recurse -Force\n"
+       << "  }\n"
+       << "}\n"
+       << "Remove-Item $ZipPath -Force -ErrorAction SilentlyContinue\n"
+       << "Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue\n"
+       << "Remove-Item $PSCommandPath -Force -ErrorAction SilentlyContinue\n"
+       << "Start-Process -FilePath $ExePath -WorkingDirectory $RootDir\n";
+  }
+
+  std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
+                     ps_path.wstring() + L"\" -TargetPid " + std::to_wstring(GetCurrentProcessId()) +
+                     L" -ZipPath \"" + zip_path.wstring() + L"\" -RootDir \"" + project_root.wstring() +
+                     L"\" -ExePath \"" + exe_path.wstring() + L"\"";
+  std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+  cmd_buf.push_back(L'\0');
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                     project_root.c_str(), &si, &pi))
+  {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    st->downloading = false;
+    st->restart_requested = true;
+    return;
+  }
+#endif
+
+  {
+    std::lock_guard lock(st->mutex);
+    st->error = "No se pudo lanzar el aplicador de actualizacion.";
+  }
+  st->downloading = false;
+}
+
+struct PepoDownloadState
+{
+  std::mutex mutex;
+  std::atomic<bool> downloading{false};
+  std::atomic<bool> finished{false};
+  std::atomic<float> progress{0.0f};
+  std::optional<fs::path> installed_path;
+  std::string status;
+  std::string error;
+};
+
+void DownloadPepoMoteWorker(PepoDownloadState* st, fs::path release_directory)
+{
+  st->downloading = true;
+  st->finished = false;
+  st->progress = 0.0f;
+  {
+    std::lock_guard lock(st->mutex);
+    st->error.clear();
+    st->status = "Consultando PepoMote oficial en GitHub (PepoTechYT/PepoMote)...";
+  }
+
+  Common::HttpRequest api_req(std::chrono::milliseconds{10000});
+  api_req.FollowRedirects(8);
+  const auto meta = api_req.Get(
+      "https://api.github.com/repos/PepoTechYT/PepoMote/releases/latest",
+      {{"User-Agent", "WuhuCompiled-Launcher"}, {"Accept", "application/vnd.github+json"}});
+
+  std::string exe_url = "https://github.com/PepoTechYT/PepoMote/releases/latest/download/PepoMote.exe";
+  std::string tag = "latest";
+  if (meta && !meta->empty())
+  {
+    const std::string json(reinterpret_cast<const char*>(meta->data()), meta->size());
+    const std::string parsed_tag = ExtractJsonStringField(json, "tag_name");
+    const std::string parsed_url = FindReleaseAssetUrl(json, "/PepoMote.exe");
+    if (!parsed_tag.empty())
+      tag = parsed_tag;
+    if (!parsed_url.empty())
+      exe_url = parsed_url;
+  }
+
+  {
+    std::lock_guard lock(st->mutex);
+    st->status = "Descargando PepoMote.exe (" + tag + ")...";
+  }
+
+  Common::HttpRequest dl_req(std::chrono::milliseconds{20000},
+                             [st](s64 dltotal, s64 dlnow, s64, s64)
+                             {
+                               if (dltotal > 0)
+                                 st->progress = std::clamp(static_cast<float>(dlnow) / static_cast<float>(dltotal), 0.0f, 1.0f);
+                               return true;
+                             });
+  dl_req.FollowRedirects(8);
+  const auto bin = dl_req.Get(exe_url, {{"User-Agent", "WuhuCompiled-Launcher"}});
+  if (!bin || bin->size() < 1024 * 1024)
+  {
+    std::lock_guard lock(st->mutex);
+    st->error = "No se pudo descargar PepoMote.exe desde GitHub.";
+    st->downloading = false;
+    return;
+  }
+
+  std::error_code ec;
+  fs::create_directories(release_directory, ec);
+  const fs::path part_path = release_directory / "PepoMote.exe.part";
+  const fs::path final_path = release_directory / "PepoMote.exe";
+  {
+    std::ofstream out(part_path, std::ios::binary | std::ios::trunc);
+    if (!out)
+    {
+      std::lock_guard lock(st->mutex);
+      st->error = "No se pudo guardar PepoMote.exe en " + release_directory.string();
+      st->downloading = false;
+      return;
+    }
+    out.write(reinterpret_cast<const char*>(bin->data()), static_cast<std::streamsize>(bin->size()));
+  }
+  fs::remove(final_path, ec);
+  fs::rename(part_path, final_path, ec);
+  if (ec)
+  {
+    std::lock_guard lock(st->mutex);
+    st->error = "Error moviendo PepoMote.exe final: " + ec.message();
+    st->downloading = false;
+    return;
+  }
+
+  {
+    std::lock_guard lock(st->mutex);
+    st->installed_path = final_path;
+    st->status = "PepoMote (" + tag + ") instalado correctamente en " + final_path.string();
+  }
+  st->downloading = false;
+  st->finished = true;
 }
 
 void ReadWiimoteMode(const fs::path& user_directory, int* out_source_mode, int* out_real_count)
@@ -1266,7 +1670,28 @@ void SaveAdvancedGfxSettings(const fs::path& user_directory, const AdvancedGfxSe
   }
 }
 
-bool ApplyPepoMoteWiimoteProfile(const fs::path& user_directory)
+bool DetectWiimoteNunchukAttached(const fs::path& user_directory)
+{
+  std::ifstream in(user_directory / "Config" / "WiimoteNew.ini");
+  if (!in)
+    return false;
+  std::string line;
+  int slot = 0;
+  while (std::getline(in, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line == "[Wiimote1]")
+      slot = 1;
+    else if (!line.empty() && line.front() == '[')
+      slot = 0;
+    else if (slot == 1 && line.starts_with("Extension ="))
+      return line.find("Nunchuk") != std::string::npos;
+  }
+  return false;
+}
+
+bool ApplyPepoMoteWiimoteProfile(const fs::path& user_directory, bool attach_nunchuk = false)
 {
   WritePepoMoteDsuConfig(user_directory);
   const fs::path ini_path = user_directory / "Config" / "WiimoteNew.ini";
@@ -1304,7 +1729,7 @@ bool ApplyPepoMoteWiimoteProfile(const fs::path& user_directory)
       << "IMUGyroscope/Calibration Period = 0.\n"
       << "IMUIR/Recenter = `Touch Button`\n"
       << "Options/Battery = `Battery`\n"
-      << "Extension = None\n"
+      << "Extension = " << (attach_nunchuk ? "Nunchuk" : "None") << "\n"
       << "Extension/Attach MotionPlus = True\n"
       << "Nunchuk/Buttons/C = `DInput/0/Keyboard Mouse:LCONTROL`\n"
       << "Nunchuk/Buttons/Z = `DInput/0/Keyboard Mouse:LSHIFT`\n"
@@ -1336,11 +1761,11 @@ bool ApplyPepoMoteWiimoteProfile(const fs::path& user_directory)
 }
 
 bool ApplyWiimoteMode(const fs::path& user_directory, int source_mode, int real_wiimote_count,
-                      std::string_view emulated_device)
+                      std::string_view emulated_device, bool attach_nunchuk = false)
 {
   WritePepoMoteDsuConfig(user_directory);
   if (source_mode == 3)
-    return ApplyPepoMoteWiimoteProfile(user_directory);
+    return ApplyPepoMoteWiimoteProfile(user_directory, attach_nunchuk);
 
   {
     std::string msg;
@@ -1378,6 +1803,10 @@ bool ApplyWiimoteMode(const fs::path& user_directory, int source_mode, int real_
       else
         slot_source = (current_slot == 1) ? 1 : 0;
       lines.push_back("Source = " + std::to_string(slot_source));
+    }
+    else if (current_slot == 1 && line.starts_with("Extension ="))
+    {
+      lines.push_back(std::string("Extension = ") + (attach_nunchuk ? "Nunchuk" : "None"));
     }
     else
     {
@@ -1868,33 +2297,65 @@ fs::path SiblingRunner(const fs::path& release_directory)
 
 const char* FriendlyResolutionLabel(std::string_view res)
 {
+  if (res == "auto")
+    return "Auto (Ajustar a tu monitor)";
   if (res == "640x528")
-    return "1x Nativo Wii (480p)";
+    return "480p Nativo Wii (640x528 — 1x)";
   if (res == "1280x720")
-    return "2x HD (720p)";
+    return "720p HD (1280x720 — 2x)";
+  if (res == "1366x768")
+    return "768p Laptop HD (1366x768 — 2x)";
+  if (res == "1600x900")
+    return "900p HD+ (1600x900 — 2x)";
+  if (res == "1680x1050")
+    return "1050p 16:10 (1680x1050 — 3x)";
   if (res == "1920x1080")
-    return "3x Full HD (1080p)";
+    return "1080p Full HD (1920x1080 — 3x)";
+  if (res == "1920x1200")
+    return "1200p 16:10 (1920x1200 — 3x)";
+  if (res == "2560x1080")
+    return "1080p Ultrawide 21:9 (2560x1080 — 3x)";
   if (res == "2560x1440")
-    return "4x Quad HD (1440p)";
+    return "1440p Quad HD / 2K (2560x1440 — 4x)";
+  if (res == "3440x1440")
+    return "1440p Ultrawide 21:9 (3440x1440 — 4x)";
+  if (res == "3200x1800")
+    return "1800p QHD+ (3200x1800 — 5x)";
   if (res == "3840x2160")
-    return "6x Ultra HD (4K)";
+    return "2160p Ultra HD / 4K (3840x2160 — 6x)";
   if (res == "5120x2880")
-    return "8x Super HD (5K)";
+    return "2880p 5K (5120x2880 — 8x)";
   if (res == "7680x4320")
-    return "12x Extreme (8K)";
+    return "4320p 8K (7680x4320 — 12x)";
   return res.data();
 }
 
 const char* ShortResolutionTag(std::string_view res)
 {
+  if (res == "auto")
+    return "Auto";
   if (res == "640x528")
     return "480p";
   if (res == "1280x720")
     return "720p";
+  if (res == "1366x768")
+    return "768p";
+  if (res == "1600x900")
+    return "900p";
+  if (res == "1680x1050")
+    return "1050p";
   if (res == "1920x1080")
     return "1080p";
+  if (res == "1920x1200")
+    return "1200p";
+  if (res == "2560x1080")
+    return "UW1080";
   if (res == "2560x1440")
     return "1440p";
+  if (res == "3440x1440")
+    return "UW1440";
+  if (res == "3200x1800")
+    return "1800p";
   if (res == "3840x2160")
     return "4K";
   if (res == "5120x2880")
@@ -2239,7 +2700,7 @@ int main(int argc, char** argv)
     else if (arg == "--test-waveout")
       test_waveout = true;
     else if (arg == "--tab" && i + 1 < argc)
-      initial_tab = std::clamp(std::atoi(argv[++i]), 0, 4);
+      initial_tab = std::clamp(std::atoi(argv[++i]), 0, 5);
   }
 
   const fs::path exe_dir = ExecutableDirectory(argv[0]);
@@ -2457,6 +2918,7 @@ int main(int argc, char** argv)
   int wiimote_source_mode = 1;
   int real_wiimote_count = 1;
   ReadWiimoteMode(user_directory, &wiimote_source_mode, &real_wiimote_count);
+  bool attach_nunchuk = DetectWiimoteNunchukAttached(user_directory);
   WritePepoMoteDsuConfig(user_directory);
 
   AdvancedGfxSettings adv_gfx = LoadAdvancedGfxSettings(user_directory);
@@ -2556,6 +3018,14 @@ int main(int argc, char** argv)
   bool extraction_reloaded = false;
   std::jthread extraction_thread;
 
+  UpdateState update_state;
+  std::jthread update_thread;
+  if (!screenshot_path)
+    update_thread = std::jthread([&update_state] { CheckForUpdatesWorker(&update_state); });
+
+  PepoDownloadState pepo_dl;
+  std::jthread pepo_dl_thread;
+
   enum class LaunchMode
   {
     None,
@@ -2566,7 +3036,7 @@ int main(int argc, char** argv)
   LaunchMode launch_mode = LaunchMode::None;
   int selected_game_to_launch = 0;
   bool done = false;
-  int active_section = initial_tab; // 0=Canales, 1=Gráficos, 2=Controles, 3=Red, 4=Disco
+  int active_section = initial_tab; // 0=Canales, 1=Gráficos, 2=Controles, 3=Red, 4=Disco, 5=Actualiz.
   std::array<float, 3> card_hover_anim{};
   std::array<bool, 3> card_was_hovered{};
   int frame_counter = 0;
@@ -2633,6 +3103,18 @@ int main(int argc, char** argv)
         extraction_reloaded = true;
       }
     }
+
+    if (pepo_dl.finished.exchange(false))
+    {
+      std::lock_guard lock(pepo_dl.mutex);
+      if (pepo_dl.installed_path)
+        pepomote_exe = pepo_dl.installed_path;
+      ApplyPepoMoteWiimoteProfile(user_directory);
+      save_current_config();
+      controller_status = "PepoMote instalado y perfil DSU + MotionPlus listo.";
+    }
+    if (update_state.restart_requested.load())
+      done = true;
 
     std::array<bool, 3> partition_extracted{};
     std::array<bool, 3> module_present{};
@@ -2795,11 +3277,11 @@ int main(int argc, char** argv)
     }
 
     // Center Pill Navigation Tabs
-    constexpr std::array<const char*, 5> kTabNames = {
-        "Canales", "Gráficos", "Controles", "Red", "Disco"};
+    constexpr std::array<const char*, 6> kTabNames = {
+        "Canales", "Gráficos", "Controles", "Red", "Disco", "Actualiz."};
     const float pill_h = 38.0f * scale;
-    const float pill_w = 96.0f * scale;
-    const float pill_gap = 6.0f * scale;
+    const float pill_w = 88.0f * scale;
+    const float pill_gap = 4.0f * scale;
     const float track_pad = 4.0f * scale;
     const float pills_total_w =
         static_cast<float>(kTabNames.size()) * pill_w +
@@ -2858,6 +3340,11 @@ int main(int argc, char** argv)
       {
         bg_dl->AddCircleFilled(ImVec2(px + pill_w - 13.0f * scale, py + 10.0f * scale),
                                4.0f * scale, kColWarn, 12);
+      }
+      if (t == 5 && update_state.update_available.load())
+      {
+        bg_dl->AddCircleFilled(ImVec2(px + pill_w - 13.0f * scale, py + 10.0f * scale),
+                               4.0f * scale, kColCyanGlow, 12);
       }
       ImGui::PopID();
     }
@@ -3260,7 +3747,7 @@ int main(int argc, char** argv)
         wiimote_source_mode = 1;
         const std::string dev = controller_index >= 0 ? controllers[controller_index].device
                                                       : std::string("DInput/0/Keyboard Mouse");
-        ApplyWiimoteMode(user_directory, 1, real_wiimote_count, dev);
+        ApplyWiimoteMode(user_directory, 1, real_wiimote_count, dev, attach_nunchuk);
         save_current_config();
         controller_status = "Modo PC Activo (Teclado, Ratón y Mando)";
         audio_engine.PlaySfx(WiiSfxKind::Click);
@@ -3271,7 +3758,7 @@ int main(int argc, char** argv)
         wiimote_source_mode = 2;
         const std::string dev = controller_index >= 0 ? controllers[controller_index].device
                                                       : std::string("DInput/0/Keyboard Mouse");
-        ApplyWiimoteMode(user_directory, 2, real_wiimote_count, dev);
+        ApplyWiimoteMode(user_directory, 2, real_wiimote_count, dev, attach_nunchuk);
         save_current_config();
         controller_status = "Control Wii Original Activo (Bluetooth / DolphinBar)";
         audio_engine.PlaySfx(WiiSfxKind::Click);
@@ -3280,7 +3767,7 @@ int main(int argc, char** argv)
       if (mode_pill("Teléfono con PepoMote", 3, wiimote_source_mode == 3))
       {
         wiimote_source_mode = 3;
-        ApplyPepoMoteWiimoteProfile(user_directory);
+        ApplyPepoMoteWiimoteProfile(user_directory, attach_nunchuk);
         save_current_config();
         controller_status = "PepoMote Activo (Giroscopio MotionPlus + Puntero IR DSU)";
         audio_engine.PlaySfx(WiiSfxKind::Click);
@@ -3289,6 +3776,23 @@ int main(int argc, char** argv)
       ImGui::Spacing();
       ImGui::TextColored(ImVec4(0.08f, 0.56f, 0.34f, 1.0f), "Estado: %s",
                          controller_status.c_str());
+      if (wiimote_source_mode == 1 || wiimote_source_mode == 3)
+      {
+        if (ImGui::Checkbox(
+                "Conectar Nunchuk (solo deportes que lo exigen: Boxeo, Arco, Ciclismo, Moto de Agua)",
+                &attach_nunchuk))
+        {
+          const std::string dev = controller_index >= 0 ? controllers[controller_index].device
+                                                        : std::string("DInput/0/Keyboard Mouse");
+          ApplyWiimoteMode(user_directory, wiimote_source_mode, real_wiimote_count, dev,
+                           attach_nunchuk);
+          save_current_config();
+          controller_status = attach_nunchuk
+                                  ? "Nunchuk conectado (desmarcalo para Ping-Pong / Espada / Bolos)"
+                                  : "Nunchuk desconectado (listo para Ping-Pong, Espada, Bolos, Golf)";
+          audio_engine.PlaySfx(WiiSfxKind::Click);
+        }
+      }
       ImGui::Spacing();
       ImGui::Separator();
       ImGui::Spacing();
@@ -3307,32 +3811,61 @@ int main(int argc, char** argv)
         else
         {
           ImGui::TextColored(ImVec4(0.80f, 0.42f, 0.08f, 1.0f),
-                             "No se detectó PepoMote.exe en el Escritorio; ábrelo manualmente antes de jugar.");
+                             "PepoMote es externo (PepoTech · GPLv3) y no esta instalado aun. "
+                             "Descargalo automaticamente con 1 clic aqui abajo:");
         }
         ImGui::Spacing();
-        if (pepomote_exe)
+        if (pepo_dl.downloading.load())
         {
-          if (ImGui::Button("Abrir PepoMote.exe", ImVec2(240.0f * scale, 40.0f * scale)))
+          ImGui::ProgressBar(pepo_dl.progress.load(), ImVec2(320.0f * scale, 26.0f * scale));
+        }
+        else
+        {
+          if (pepomote_exe)
+          {
+            if (ImGui::Button("Abrir PepoMote.exe", ImVec2(220.0f * scale, 40.0f * scale)))
+            {
+              ApplyPepoMoteWiimoteProfile(user_directory);
+              save_current_config();
+              if (LaunchPepoMoteProcess(*pepomote_exe, user_directory))
+              {
+                pepomote_running = true;
+                controller_status = "PepoMote.exe iniciado y vinculado (UDP 127.0.0.1:26760)";
+              }
+            }
+          }
+          else
+          {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.06f, 0.62f, 0.86f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.08f, 0.70f, 0.92f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+            if (ImGui::Button("Instalar PepoMote automaticamente", ImVec2(300.0f * scale, 40.0f * scale)))
+            {
+              pepo_dl_thread = std::jthread([&pepo_dl, release_directory]
+                                            { DownloadPepoMoteWorker(&pepo_dl, release_directory); });
+            }
+            ImGui::PopStyleColor(3);
+          }
+          ImGui::SameLine();
+          if (ImGui::Button("Re-aplicar Perfil PepoMote + MotionPlus",
+                            ImVec2(310.0f * scale, 40.0f * scale)))
           {
             ApplyPepoMoteWiimoteProfile(user_directory);
             save_current_config();
-            if (LaunchPepoMoteProcess(*pepomote_exe, user_directory))
-            {
-              pepomote_running = true;
-              controller_status = "PepoMote.exe iniciado y vinculado (UDP 127.0.0.1:26760)";
-            }
+            controller_status = "Perfil DSUClient/0/PepoMote + MotionPlus actualizado";
           }
-          ImGui::SameLine();
         }
-        if (ImGui::Button("Re-aplicar Perfil PepoMote + MotionPlus",
-                          ImVec2(310.0f * scale, 40.0f * scale)))
         {
-          ApplyPepoMoteWiimoteProfile(user_directory);
-          save_current_config();
-          controller_status = "Perfil DSUClient/0/PepoMote + MotionPlus actualizado";
+          std::lock_guard lock(pepo_dl.mutex);
+          if (!pepo_dl.status.empty())
+            ImGui::TextColored(ImVec4(0.08f, 0.56f, 0.34f, 1.0f), "%s", pepo_dl.status.c_str());
+          if (!pepo_dl.error.empty())
+            ImGui::TextColored(ImVec4(0.80f, 0.22f, 0.20f, 1.0f), "%s", pepo_dl.error.c_str());
         }
         ImGui::Spacing();
         ImGui::TextWrapped(
+            "Convierte tu teléfono Android o iOS en un mando de Wii completo con MotionPlus y "
+            "puntero infrarrojo (IR) sin barra sensora (github.com/PepoTechYT/PepoMote).\n"
             "1. Abre PepoMote en Windows y conecta tu teléfono por Wi-Fi o USB.\n"
             "2. WuhuCompiled deja configurado DSU (127.0.0.1:26760), MotionPlus e IRPassthrough.\n"
             "3. Inicia Wii Sports o Resort y usa Touch en PepoMote para recentrar el puntero.");
@@ -3376,10 +3909,10 @@ int main(int argc, char** argv)
           row("Botón A (Aceptar)", "Clic Izquierdo • Espacio • Enter • Botón A");
           row("Botón B (Atrás / Gatillo)", "Clic Derecho • Shift Izq • Botón B");
           row("Puntero Infrarrojo", "Ratón • Stick Derecho");
-          row("Golpear / Sacudir (Swing)", "Teclas I/J/K/L • Clic Central / F • Stick Izq");
+          row("Golpear / Sacudir (Swing)", "I/J/K/L • F o Clic Central (Adelante) • Q/E (Inclinar)");
           row("Cruceta (D-Pad)", "W/A/S/D • Flechas • Cruceta Mando");
           row("Botones 1 / 2 / + / - / HOME", "1 y 2 • = y Backspace • TAB (Home)");
-          row("Nunchuk (C / Z / Stick)", "Ctrl Izq (C) • Shift Izq (Z) • Flechas");
+          row("Nunchuk (Opcional, casilla arriba)", "Ctrl Izq (C) • Shift Izq (Z) • Flechas (Desactivado por defecto)");
           ImGui::EndTable();
         }
         ImGui::Spacing();
@@ -3620,6 +4153,116 @@ int main(int argc, char** argv)
       ImGui::EndChild();
       ImGui::PopStyleVar();
     }
+    else if (active_section == 5)
+    {
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f * scale, 18.0f * scale));
+      ImGui::BeginChild("##WiiUpdatesCard", ImVec2(0, 198.0f * scale),
+                        ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+      if (font_card_title)
+        ImGui::PushFont(font_card_title);
+      ImGui::TextColored(ImVec4(0.00f, 0.56f, 0.78f, 1.0f),
+                         "Centro de Actualizaciones  •  WuhuCompiled %s", WUHU_APP_VERSION);
+      if (font_card_title)
+        ImGui::PopFont();
+      ImGui::Separator();
+      ImGui::Spacing();
+
+      {
+        std::lock_guard lock(update_state.mutex);
+        const bool avail = update_state.update_available.load();
+        const ImVec4 st_col = !update_state.error.empty()
+                                  ? ImVec4(0.80f, 0.36f, 0.14f, 1.0f)
+                                  : (avail ? ImVec4(0.02f, 0.54f, 0.84f, 1.0f)
+                                           : ImVec4(0.08f, 0.58f, 0.36f, 1.0f));
+        ImGui::TextColored(st_col, "%s", update_state.status.c_str());
+        if (!update_state.error.empty())
+          ImGui::TextColored(ImVec4(0.80f, 0.22f, 0.20f, 1.0f), "%s", update_state.error.c_str());
+      }
+      ImGui::TextColored(ImVec4(0.32f, 0.40f, 0.48f, 1.0f),
+                         "Actualizar solo renueva los binarios en segundos: no recompila el juego y "
+                         "conserva intactos tus discos extraídos (extracted/), partidas y PepoMote.");
+      ImGui::Spacing();
+
+      if (update_state.downloading.load())
+      {
+        ImGui::ProgressBar(update_state.progress.load(), ImVec2(-1, 28.0f * scale));
+      }
+      else
+      {
+        if (!update_state.checking.load())
+        {
+          if (ImGui::Button("Buscar Actualizaciones en GitHub", ImVec2(270.0f * scale, 40.0f * scale)))
+            update_thread = std::jthread([&update_state] { CheckForUpdatesWorker(&update_state); });
+        }
+        else
+        {
+          ImGui::TextDisabled("Comprobando ultima release...");
+        }
+
+        std::string dl_url;
+        std::string latest_tag;
+        {
+          std::lock_guard lock(update_state.mutex);
+          dl_url = update_state.download_url;
+          latest_tag = update_state.latest_tag;
+        }
+        if (!dl_url.empty())
+        {
+          ImGui::SameLine();
+          const bool avail = update_state.update_available.load();
+          ImGui::PushStyleColor(ImGuiCol_Button,
+                                avail ? ImVec4(0.06f, 0.62f, 0.86f, 1.0f)
+                                      : ImVec4(0.86f, 0.91f, 0.96f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                avail ? ImVec4(0.08f, 0.70f, 0.92f, 1.0f)
+                                      : ImVec4(0.78f, 0.87f, 0.95f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_Text,
+                                avail ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f)
+                                      : ImVec4(0.18f, 0.24f, 0.30f, 1.0f));
+          const std::string btn_label =
+              avail ? ("Descargar y Actualizar a " + latest_tag)
+                    : ("Reinstalar version de GitHub (" + latest_tag + ")");
+          if (ImGui::Button(btn_label.c_str(), ImVec2(320.0f * scale, 40.0f * scale)))
+          {
+            update_thread = std::jthread([&update_state, project_root]
+                                         { ApplyAppUpdateWorker(&update_state, project_root); });
+          }
+          ImGui::PopStyleColor(3);
+        }
+      }
+      ImGui::EndChild();
+
+      ImGui::Spacing();
+      ImGui::BeginChild("##WiiChangelogBox", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+      if (font_semibold)
+        ImGui::PushFont(font_semibold);
+      ImGui::TextColored(ImVec4(0.00f, 0.56f, 0.78f, 1.0f),
+                         "Notas de la Versión y Novedades");
+      if (font_semibold)
+        ImGui::PopFont();
+      ImGui::Separator();
+      ImGui::Spacing();
+
+      std::string notes_block;
+      {
+        std::lock_guard lock(update_state.mutex);
+        if (!update_state.release_notes.empty())
+        {
+          notes_block = "GitHub (" + update_state.latest_tag + " — " +
+                        update_state.release_title + "):\n" +
+                        update_state.release_notes + "\n\n---\nHistorial Local:\n" +
+                        WUHU_LOCAL_CHANGELOG;
+        }
+        else
+        {
+          notes_block = WUHU_LOCAL_CHANGELOG;
+        }
+      }
+      ImGui::TextWrapped("%s", notes_block.c_str());
+      ImGui::EndChild();
+      ImGui::PopStyleVar();
+    }
 
     ImGui::EndChild(); // ##WiiBody
 
@@ -3736,6 +4379,10 @@ int main(int argc, char** argv)
   audio_engine.Shutdown();
   if (extraction_thread.joinable())
     extraction_thread.join();
+  if (update_thread.joinable())
+    update_thread.join();
+  if (pepo_dl_thread.joinable())
+    pepo_dl_thread.join();
 
   wii_art.Destroy();
   ImGui_ImplSDLRenderer3_Shutdown();

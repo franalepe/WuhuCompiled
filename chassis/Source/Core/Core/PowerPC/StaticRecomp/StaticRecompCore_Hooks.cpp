@@ -13,8 +13,17 @@
 #include "Common/Logging/Log.h"
 #include "Common/Swap.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+
+std::atomic<u64> g_wuhu_ext_read_calls{0};
+std::atomic<u64> g_wuhu_ext_write_calls{0};
+std::atomic<u64> g_wuhu_ext_mmio_us{0};
+std::atomic<u32> g_wuhu_last_mmio_addr{0};
+std::atomic<u64> g_wuhu_gp_flush_calls{0};
+std::atomic<u64> g_wuhu_gp_flush_us{0};
 
 namespace
 {
@@ -27,11 +36,22 @@ void StaticRecompCore::FlushGuestGatherPipe()
   if (count == 0)
     return;
 
+  const u64 gp_idx = g_wuhu_gp_flush_calls.fetch_add(1, std::memory_order_relaxed);
+  const bool sample_gp = (gp_idx & 63u) == 0u;
+  const auto gp_t0 = sample_gp ? std::chrono::steady_clock::now()
+                               : std::chrono::steady_clock::time_point{};
   auto& ppc = m_system.GetPPCState();
   std::memcpy(ppc.gather_pipe_ptr, m_guest.gather_pipe_buf, count);
   ppc.gather_pipe_ptr += count;
   m_guest.gather_pipe_count = 0;
-  m_system.GetGPFifo().CheckGatherPipe();
+  m_system.GetGPFifo().FastCheckGatherPipe();
+  if (sample_gp)
+  {
+    const auto us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - gp_t0)
+            .count()) * 64u;
+    g_wuhu_gp_flush_us.fetch_add(us, std::memory_order_relaxed);
+  }
 }
 
 void StaticRecompCore::HookGatherPipeFlush(CPUState* cpu)
@@ -86,6 +106,10 @@ u64 StaticRecompCore::HookExternalRead(CPUState* cpu, u32 ea, u8 size)
   }
 
   core->PropagateGuestMSR();
+  const u64 read_idx = g_wuhu_ext_read_calls.fetch_add(1, std::memory_order_relaxed);
+  const bool sample_mmio = (read_idx & 63u) == 0u;
+  const auto mmio_t0 = sample_mmio ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
   auto& mmu = core->m_system.GetMMU();
   u64 value = 0;
   switch (size)
@@ -105,6 +129,14 @@ u64 StaticRecompCore::HookExternalRead(CPUState* cpu, u32 ea, u8 size)
   default:
     ERROR_LOG_FMT(POWERPC, "StaticRecomp: external read of bad size {} at 0x{:08X}", size, ea);
     return 0;
+  }
+  if (sample_mmio)
+  {
+    const auto us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - mmio_t0)
+            .count()) * 64u;
+    g_wuhu_ext_mmio_us.fetch_add(us, std::memory_order_relaxed);
+    g_wuhu_last_mmio_addr.store(ea, std::memory_order_relaxed);
   }
   if (core->m_lockstep_verifier->m_ls_journaling &&
       StaticRecompLockstep::LsHwAccessInScope(mmu, ea))
@@ -189,6 +221,10 @@ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 si
   }
 
   core->PropagateGuestMSR();
+  const u64 write_idx = g_wuhu_ext_write_calls.fetch_add(1, std::memory_order_relaxed);
+  const bool sample_mmio = (write_idx & 63u) == 0u;
+  const auto mmio_t0 = sample_mmio ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
   auto& mmu = core->m_system.GetMMU();
   if (core->m_lockstep_verifier->m_ls_journaling &&
       StaticRecompLockstep::LsHwAccessInScope(mmu, ea))
@@ -212,6 +248,21 @@ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 si
   default:
     ERROR_LOG_FMT(POWERPC, "StaticRecomp: external write of bad size {} at 0x{:08X}", size, ea);
     break;
+  }
+  if (sample_mmio)
+  {
+    const auto us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - mmio_t0)
+            .count()) * 64u;
+    g_wuhu_ext_mmio_us.fetch_add(us, std::memory_order_relaxed);
+    g_wuhu_last_mmio_addr.store(ea, std::memory_order_relaxed);
+  }
+  const u32 ex = core->m_system.GetPPCState().Exceptions;
+  if ((ex & ~static_cast<u32>(EXCEPTION_EXTERNAL_INT | EXCEPTION_DECREMENTER |
+                              EXCEPTION_PERFORMANCE_MONITOR)) != 0 ||
+      ((ex & EXCEPTION_EXTERNAL_INT) != 0 && (cpu->msr & 0x8000u) != 0))
+  {
+    cpu->cycle_budget = 0;
   }
 }
 
@@ -400,7 +451,10 @@ void StaticRecompCore::HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
     return;
   case SPR_DEC:
     if ((old_value >> 31) == 0 && (value >> 31) != 0)
+    {
       ppc.Exceptions |= EXCEPTION_DECREMENTER;
+      cpu->cycle_budget = 0;
+    }
     system.GetSystemTimers().DecrementerSet();
     return;
   case SPR_SDR:
@@ -634,10 +688,17 @@ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
     {
       const u32 rd = (raw >> 21) & 31u;
       const u16 tbr = static_cast<u16>(((raw >> 16) & 31u) | (((raw >> 11) & 31u) << 5));
+      const u64 prior_cycles =
+          (cpu->cycle_budget > 1) ? static_cast<u64>(cpu->cycle_budget - 1) : 0;
+      const u64 cur_cycles = (cpu->downcount < 0) ? static_cast<u64>(-cpu->downcount) : 0;
+      const u64 elapsed_tb =
+          (prior_cycles + cur_cycles + core->m_timebase_cycle_remainder) /
+          SystemTimers::TIMER_RATIO;
+      const u64 tb = cpu->timebase + elapsed_tb;
       if (tbr == 268u || tbr == 284u)
-        cpu->gpr[rd] = static_cast<u32>(cpu->timebase);
+        cpu->gpr[rd] = static_cast<u32>(tb);
       else if (tbr == 269u || tbr == 285u)
-        cpu->gpr[rd] = static_cast<u32>(cpu->timebase >> 32);
+        cpu->gpr[rd] = static_cast<u32>(tb >> 32);
       else
         cpu->gpr[rd] = 0;
       ppc.downcount -= 1;
@@ -659,6 +720,11 @@ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
       const u32 rs = (raw >> 21) & 31u;
       cpu->msr = cpu->gpr[rs];
       core->PropagateGuestMSR();
+      if ((core->m_system.GetPPCState().Exceptions & EXCEPTION_EXTERNAL_INT) != 0 &&
+          (cpu->msr & 0x8000u) != 0)
+      {
+        cpu->cycle_budget = 0;
+      }
       ppc.downcount -= 2;
       cpu->pc = cia + 4u;
       return;

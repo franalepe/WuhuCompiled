@@ -37,9 +37,13 @@ static void populate_standalone_page_table(CPUState* cpu) {
     if (!cpu->fast_page_table || !cpu->ram)
         return;
     memset(cpu->fast_page_table, 0, 32768u * sizeof(u8*));
-    for (u32 off = 0; off + 0x20000u <= cpu->ram_size; off += 0x20000u) {
-        cpu->fast_page_table[(0x80000000u + off) >> 17] = cpu->ram + off;
-        cpu->fast_page_table[(0xC0000000u + off) >> 17] = cpu->ram + off;
+    if (cpu->ram_size > 0x20000u) {
+        u8* base80 = (u8*)((uintptr_t)cpu->ram - (uintptr_t)0x80000000u);
+        u8* baseC0 = (u8*)((uintptr_t)cpu->ram - (uintptr_t)0xC0000000u);
+        for (u32 off = 0; off < cpu->ram_size - 0x20000u; off += 0x20000u) {
+            cpu->fast_page_table[(0x80000000u + off) >> 17] = base80;
+            cpu->fast_page_table[(0xC0000000u + off) >> 17] = baseC0;
+        }
     }
 }
 
@@ -91,16 +95,16 @@ GXRUNTIME_NOINLINE u8 mem_read8_slow(CPUState* cpu, u32 addr) {
 }
 
 GXRUNTIME_NOINLINE void mem_write64_slow(CPUState* cpu, u32 addr, u64 value) {
+    if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
+        write_be64(cpu->gather_pipe_buf + cpu->gather_pipe_count, value);
+        cpu->gather_pipe_count += 8u;
+        if (cpu->gather_pipe_count >= 96u)
+            cpu->gather_pipe_flush(cpu);
+        return;
+    }
     u32 offset;
     u8* ptr = resolve_slow_ram_ptr(cpu, addr, 8, &offset);
     if (ptr == NULL) {
-        if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
-            write_be64(cpu->gather_pipe_buf + cpu->gather_pipe_count, value);
-            cpu->gather_pipe_count += 8u;
-            if (cpu->gather_pipe_count >= 32u)
-                cpu->gather_pipe_flush(cpu);
-            return;
-        }
         if (cpu->external_write)
             cpu->external_write(cpu, addr, value, 8);
         return;
@@ -115,16 +119,16 @@ GXRUNTIME_NOINLINE void mem_write64_slow(CPUState* cpu, u32 addr, u64 value) {
 }
 
 GXRUNTIME_NOINLINE void mem_write32_slow(CPUState* cpu, u32 addr, u32 value) {
+    if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
+        write_be32(cpu->gather_pipe_buf + cpu->gather_pipe_count, value);
+        cpu->gather_pipe_count += 4u;
+        if (cpu->gather_pipe_count >= 96u)
+            cpu->gather_pipe_flush(cpu);
+        return;
+    }
     u32 offset;
     u8* ptr = resolve_slow_ram_ptr(cpu, addr, 4, &offset);
     if (ptr == NULL) {
-        if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
-            write_be32(cpu->gather_pipe_buf + cpu->gather_pipe_count, value);
-            cpu->gather_pipe_count += 4u;
-            if (cpu->gather_pipe_count >= 32u)
-                cpu->gather_pipe_flush(cpu);
-            return;
-        }
         if (cpu->external_write)
             cpu->external_write(cpu, addr, value, 4);
         return;
@@ -139,16 +143,16 @@ GXRUNTIME_NOINLINE void mem_write32_slow(CPUState* cpu, u32 addr, u32 value) {
 }
 
 GXRUNTIME_NOINLINE void mem_write16_slow(CPUState* cpu, u32 addr, u16 value) {
+    if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
+        write_be16(cpu->gather_pipe_buf + cpu->gather_pipe_count, value);
+        cpu->gather_pipe_count += 2u;
+        if (cpu->gather_pipe_count >= 96u)
+            cpu->gather_pipe_flush(cpu);
+        return;
+    }
     u32 offset;
     u8* ptr = resolve_slow_ram_ptr(cpu, addr, 2, &offset);
     if (ptr == NULL) {
-        if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
-            write_be16(cpu->gather_pipe_buf + cpu->gather_pipe_count, value);
-            cpu->gather_pipe_count += 2u;
-            if (cpu->gather_pipe_count >= 32u)
-                cpu->gather_pipe_flush(cpu);
-            return;
-        }
         if (cpu->external_write)
             cpu->external_write(cpu, addr, value, 2);
         return;
@@ -163,15 +167,15 @@ GXRUNTIME_NOINLINE void mem_write16_slow(CPUState* cpu, u32 addr, u16 value) {
 }
 
 GXRUNTIME_NOINLINE void mem_write8_slow(CPUState* cpu, u32 addr, u8 value) {
+    if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
+        cpu->gather_pipe_buf[cpu->gather_pipe_count++] = value;
+        if (cpu->gather_pipe_count >= 96u)
+            cpu->gather_pipe_flush(cpu);
+        return;
+    }
     u32 offset;
     u8* ptr = resolve_slow_ram_ptr(cpu, addr, 1, &offset);
     if (ptr == NULL) {
-        if ((addr & 0xFFFFF000u) == 0xCC008000u && cpu->gather_pipe_flush != NULL) {
-            cpu->gather_pipe_buf[cpu->gather_pipe_count++] = value;
-            if (cpu->gather_pipe_count >= 32u)
-                cpu->gather_pipe_flush(cpu);
-            return;
-        }
         if (cpu->external_write)
             cpu->external_write(cpu, addr, value, 1);
         return;
@@ -298,7 +302,9 @@ bool ppc_fp_raise_unavailable(CPUState* cpu, u32 cia) {
 }
 
 bool ppc_fp_available(CPUState* cpu, u32 cia) {
-    return ppc_fp_available_inline(cpu, cia);
+    if ((cpu->msr & PPC_MSR_FP) != 0u || !g_ppc_lazy_fp_enabled)
+        return true;
+    return ppc_fp_raise_unavailable(cpu, cia);
 }
 
 void ppc_fallback_instruction(CPUState* cpu, u32 raw, u32 cia) {
@@ -331,10 +337,13 @@ void ppc_alignment_exception(CPUState* cpu, u32 ea, u32 cia) {
 }
 
 u32 ppc_mftb(CPUState* cpu, u16 tbr, u32 cia) {
+    u64 prior = (cpu->cycle_budget > 1) ? (u64)(cpu->cycle_budget - 1) : 0u;
+    u64 cur = (cpu->downcount < 0) ? (u64)(-cpu->downcount) : 0u;
+    u64 tb = cpu->timebase + (prior + cur) / 12u;
     if (tbr == 268)
-        return (u32)cpu->timebase;
+        return (u32)tb;
     if (tbr == 269)
-        return (u32)(cpu->timebase >> 32);
+        return (u32)(tb >> 32);
 
     ppc_program_exception(cpu, PPC_PROGRAM_ILLEGAL, cia);
     return 0;

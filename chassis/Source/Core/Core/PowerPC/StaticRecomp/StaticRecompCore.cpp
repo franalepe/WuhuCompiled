@@ -273,28 +273,43 @@ void StaticRecompCore::RebuildFastPageTable()
   m_fast_page_table.assign(32768u, nullptr);
   constexpr u32 kPageSize = 0x20000u;
 
-  if (m_guest.ram)
+  // Store pre-subtracted base pointers (host_ptr - va_base) so every inlined load/store
+  // computes (base + addr) in a single addressing mode without masking off & 0x1FFFF
+  // or per-page boundary checks. Leave the final 128 KB page of MEM1/MEM2 unmapped so
+  // any unaligned 8-byte access near the end of RAM routes safely through mem_*_slow.
+  if (m_guest.ram && m_guest.ram_size > kPageSize)
   {
-    for (u32 off = 0; off + kPageSize <= m_guest.ram_size; off += kPageSize)
+    const u32 safe_end = m_guest.ram_size - kPageSize;
+    u8* const base80 = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(m_guest.ram) -
+                                             static_cast<uintptr_t>(0x80000000u));
+    u8* const baseC0 = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(m_guest.ram) -
+                                             static_cast<uintptr_t>(0xC0000000u));
+    for (u32 off = 0; off < safe_end; off += kPageSize)
     {
-      m_fast_page_table[(0x80000000u + off) >> 17] = m_guest.ram + off;
-      m_fast_page_table[(0xC0000000u + off) >> 17] = m_guest.ram + off;
+      m_fast_page_table[(0x80000000u + off) >> 17] = base80;
+      m_fast_page_table[(0xC0000000u + off) >> 17] = baseC0;
     }
   }
-  if (m_guest.exram)
+  if (m_guest.exram && m_guest.exram_size > kPageSize)
   {
-    for (u32 off = 0; off + kPageSize <= m_guest.exram_size; off += kPageSize)
+    const u32 safe_end = m_guest.exram_size - kPageSize;
+    u8* const base90 = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(m_guest.exram) -
+                                             static_cast<uintptr_t>(0x90000000u));
+    u8* const baseD0 = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(m_guest.exram) -
+                                             static_cast<uintptr_t>(0xD0000000u));
+    for (u32 off = 0; off < safe_end; off += kPageSize)
     {
-      m_fast_page_table[(0x90000000u + off) >> 17] = m_guest.exram + off;
-      m_fast_page_table[(0xD0000000u + off) >> 17] = m_guest.exram + off;
+      m_fast_page_table[(0x90000000u + off) >> 17] = base90;
+      m_fast_page_table[(0xD0000000u + off) >> 17] = baseD0;
     }
   }
-  if (m_l1_cache)
+  if (m_l1_cache && m_l1_cache_size >= kPageSize * 2u)
   {
-    for (u32 off = 0; off + kPageSize <= m_l1_cache_size; off += kPageSize)
-    {
-      m_fast_page_table[(0xE0000000u + off) >> 17] = m_l1_cache + off;
-    }
+    // First 128 KB covers the entire 16 KB Wii Locked L1 Cache (0xE0000000..0xE0003FFF)
+    // with >112 KB headroom inside Dolphin's 256 KB m_l1_cache allocation.
+    u8* const baseE0 = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(m_l1_cache) -
+                                             static_cast<uintptr_t>(0xE0000000u));
+    m_fast_page_table[0xE0000000u >> 17] = baseE0;
   }
 }
 

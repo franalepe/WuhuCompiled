@@ -74,11 +74,14 @@ std::string_view ControllerSectionPrefix() {
 } // namespace
 
 const std::vector<ResolutionOption> &SupportedResolutions() {
-  // These are the output-resolution labels used by Dolphin's integer EFB
-  // scales.
+  // Complete monitor resolution presets mapped to Dolphin's integer EFB scales
+  // (0 = Auto integral scale matching user window/monitor).
   static const std::vector<ResolutionOption> resolutions = {
-      {"640x528", 1},   {"1280x720", 2},  {"1920x1080", 3},  {"2560x1440", 4},
-      {"3840x2160", 6}, {"5120x2880", 8}, {"7680x4320", 12},
+      {"auto", 0},       {"640x528", 1},    {"1280x720", 2},
+      {"1366x768", 2},   {"1600x900", 2},   {"1680x1050", 3},
+      {"1920x1080", 3},  {"1920x1200", 3},  {"2560x1080", 3},
+      {"2560x1440", 4},  {"3440x1440", 4},  {"3200x1800", 5},
+      {"3840x2160", 6},  {"5120x2880", 8},  {"7680x4320", 12},
   };
   return resolutions;
 }
@@ -424,10 +427,12 @@ bool GenerateControllerConfig(const fs::path &user_directory,
               "Swing/Down = `Left Y-` | `DInput/0/Keyboard Mouse:K`\n"
               "Swing/Left = `Left X-` | `DInput/0/Keyboard Mouse:J`\n"
               "Swing/Right = `Left X+` | `DInput/0/Keyboard Mouse:L`\n"
+              "Swing/Forward = `Trigger R` | `DInput/0/Keyboard Mouse:F` | `DInput/0/Keyboard Mouse:Click 2`\n"
+              "Swing/Backward = `DInput/0/Keyboard Mouse:R`\n"
               "Tilt/Forward = `Left Y+`\n"
               "Tilt/Backward = `Left Y-`\n"
-              "Tilt/Left = `Left X-`\n"
-              "Tilt/Right = `Left X+`\n"
+              "Tilt/Left = `Left X-` | `DInput/0/Keyboard Mouse:Q`\n"
+              "Tilt/Right = `Left X+` | `DInput/0/Keyboard Mouse:E`\n"
               "Shake/X = `Trigger L` | `Shoulder L` | `DInput/0/Keyboard Mouse:Click 2` | `DInput/0/Keyboard Mouse:F`\n"
               "Shake/Y = `Trigger L` | `Shoulder L` | `DInput/0/Keyboard Mouse:Click 2` | `DInput/0/Keyboard Mouse:F`\n"
               "Shake/Z = `Trigger L` | `Shoulder L` | `DInput/0/Keyboard Mouse:Click 2` | `DInput/0/Keyboard Mouse:F`\n"

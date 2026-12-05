@@ -245,18 +245,16 @@ static GXRUNTIME_ALWAYS_INLINE void clear_matching_reservation(CPUState* cpu, u3
 
 static GXRUNTIME_ALWAYS_INLINE u64 mem_read64(CPUState* cpu, u32 addr) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    u32 off = addr & 0x1FFFFu;
-    if (GXRUNTIME_LIKELY(page != NULL && off <= 0x1FFF8u)) {
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u64 val;
         __asm__("movq (%1, %2, 1), %0"
                 : "=r"(val)
-                : "r"(page), "r"((u64)off), "m"(g_gxruntime_guest_ram));
+                : "r"(base), "r"((u64)addr), "m"(g_gxruntime_guest_ram));
         return bswap64(val);
 #else
-        return read_be64(page + off);
+        return read_be64(base + (u64)addr);
 #endif
     }
 #endif
@@ -265,17 +263,15 @@ static GXRUNTIME_ALWAYS_INLINE u64 mem_read64(CPUState* cpu, u32 addr) {
 
 static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 value) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    u32 off = addr & 0x1FFFFu;
-    if (GXRUNTIME_LIKELY(page != NULL && off <= 0x1FFF8u)) {
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u64 sw = bswap64(value);
         __asm__("movq %1, (%2, %3, 1)"
                 : "+m"(g_gxruntime_guest_ram)
-                : "r"(sw), "r"(page), "r"((u64)off));
+                : "r"(sw), "r"(base), "r"((u64)addr));
 #else
-        write_be64(page + off, value);
+        write_be64(base + (u64)addr, value);
 #endif
         return;
     }
@@ -285,18 +281,16 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 val
 
 static GXRUNTIME_ALWAYS_INLINE u32 mem_read32(CPUState* cpu, u32 addr) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    u32 off = addr & 0x1FFFFu;
-    if (GXRUNTIME_LIKELY(page != NULL && off <= 0x1FFFCu)) {
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u32 val;
         __asm__("movl (%1, %2, 1), %0"
                 : "=r"(val)
-                : "r"(page), "r"((u64)off), "m"(g_gxruntime_guest_ram));
+                : "r"(base), "r"((u64)addr), "m"(g_gxruntime_guest_ram));
         return bswap32(val);
 #else
-        return read_be32(page + off);
+        return read_be32(base + (u64)addr);
 #endif
     }
 #endif
@@ -305,17 +299,15 @@ static GXRUNTIME_ALWAYS_INLINE u32 mem_read32(CPUState* cpu, u32 addr) {
 
 static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 value) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    u32 off = addr & 0x1FFFFu;
-    if (GXRUNTIME_LIKELY(page != NULL && off <= 0x1FFFCu)) {
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u32 sw = bswap32(value);
         __asm__("movl %1, (%2, %3, 1)"
                 : "+m"(g_gxruntime_guest_ram)
-                : "r"(sw), "r"(page), "r"((u64)off));
+                : "r"(sw), "r"(base), "r"((u64)addr));
 #else
-        write_be32(page + off, value);
+        write_be32(base + (u64)addr, value);
 #endif
         return;
     }
@@ -325,18 +317,16 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 val
 
 static GXRUNTIME_ALWAYS_INLINE u16 mem_read16(CPUState* cpu, u32 addr) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    u32 off = addr & 0x1FFFFu;
-    if (GXRUNTIME_LIKELY(page != NULL && off <= 0x1FFFEu)) {
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u32 val;
         __asm__("movzwl (%1, %2, 1), %0"
                 : "=r"(val)
-                : "r"(page), "r"((u64)off), "m"(g_gxruntime_guest_ram));
+                : "r"(base), "r"((u64)addr), "m"(g_gxruntime_guest_ram));
         return bswap16((u16)val);
 #else
-        return read_be16(page + off);
+        return read_be16(base + (u64)addr);
 #endif
     }
 #endif
@@ -345,17 +335,15 @@ static GXRUNTIME_ALWAYS_INLINE u16 mem_read16(CPUState* cpu, u32 addr) {
 
 static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 value) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    u32 off = addr & 0x1FFFFu;
-    if (GXRUNTIME_LIKELY(page != NULL && off <= 0x1FFFEu)) {
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u16 sw = bswap16(value);
         __asm__("movw %w1, (%2, %3, 1)"
                 : "+m"(g_gxruntime_guest_ram)
-                : "r"(sw), "r"(page), "r"((u64)off));
+                : "r"(sw), "r"(base), "r"((u64)addr));
 #else
-        write_be16(page + off, value);
+        write_be16(base + (u64)addr, value);
 #endif
         return;
     }
@@ -365,18 +353,16 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 val
 
 static GXRUNTIME_ALWAYS_INLINE u8 mem_read8(CPUState* cpu, u32 addr) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    if (GXRUNTIME_LIKELY(page != NULL)) {
-        u32 off = addr & 0x1FFFFu;
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         u32 val;
         __asm__("movzbl (%1, %2, 1), %0"
                 : "=r"(val)
-                : "r"(page), "r"((u64)off), "m"(g_gxruntime_guest_ram));
+                : "r"(base), "r"((u64)addr), "m"(g_gxruntime_guest_ram));
         return (u8)val;
 #else
-        return page[off];
+        return base[(u64)addr];
 #endif
     }
 #endif
@@ -385,16 +371,14 @@ static GXRUNTIME_ALWAYS_INLINE u8 mem_read8(CPUState* cpu, u32 addr) {
 
 static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value) {
 #ifndef DOLRECOMP_ENABLE_WRITE_JOURNAL
-    u8** pt = cpu->fast_page_table;
-    u8* page = GXRUNTIME_LIKELY(pt != NULL) ? pt[addr >> 17] : NULL;
-    if (GXRUNTIME_LIKELY(page != NULL)) {
-        u32 off = addr & 0x1FFFFu;
+    u8* base = cpu->fast_page_table[addr >> 17];
+    if (GXRUNTIME_LIKELY(base != NULL)) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         __asm__("movb %b1, (%2, %3, 1)"
                 : "+m"(g_gxruntime_guest_ram)
-                : "q"(value), "r"(page), "r"((u64)off));
+                : "q"(value), "r"(base), "r"((u64)addr));
 #else
-        page[off] = value;
+        base[(u64)addr] = value;
 #endif
         return;
     }
@@ -502,9 +486,9 @@ extern bool g_ppc_lazy_fp_enabled;
 bool ppc_fp_raise_unavailable(CPUState* cpu, u32 cia);
 
 static GXRUNTIME_ALWAYS_INLINE bool ppc_fp_available_inline(CPUState* cpu, u32 cia) {
-    if (GXRUNTIME_LIKELY((cpu->msr & PPC_MSR_FP) != 0u || !g_ppc_lazy_fp_enabled))
+    if (GXRUNTIME_LIKELY((cpu->msr & PPC_MSR_FP) != 0u))
         return true;
-    return ppc_fp_raise_unavailable(cpu, cia);
+    return ppc_fp_available(cpu, cia);
 }
 void ppc_fallback_instruction(CPUState* cpu, u32 raw, u32 cia);
 bool ppc_host_call(CPUState* cpu, u32 address);
@@ -519,12 +503,8 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr, bool indexed, 
 
 static GXRUNTIME_ALWAYS_INLINE bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
                                                         u8 gqr_index, bool indexed, u32 cia) {
-    if (GXRUNTIME_UNLIKELY(!indexed && (cpu->hid2 & PPC_HID2_LSQE) == 0u)) {
-        ppc_program_exception(cpu, PPC_PROGRAM_ILLEGAL, cia);
-        return false;
-    }
-    const u32 gqr = cpu->gqr[gqr_index & 7u];
-    if (GXRUNTIME_LIKELY(((gqr >> 16) & 7u) == 0u)) {
+    if (GXRUNTIME_LIKELY((indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u) &&
+                         ((cpu->gqr[gqr_index & 7u] >> 16) & 7u) == 0u)) {
         if (w) {
             cpu->fpr[frD] = (f64)f32_value(mem_read32(cpu, ea));
             cpu->ps1[frD] = 1.0;
@@ -540,12 +520,8 @@ static GXRUNTIME_ALWAYS_INLINE bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u
 
 static GXRUNTIME_ALWAYS_INLINE bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
                                                          u8 gqr_index, bool indexed, u32 cia) {
-    if (GXRUNTIME_UNLIKELY(!indexed && (cpu->hid2 & PPC_HID2_LSQE) == 0u)) {
-        ppc_program_exception(cpu, PPC_PROGRAM_ILLEGAL, cia);
-        return false;
-    }
-    const u32 gqr = cpu->gqr[gqr_index & 7u];
-    if (GXRUNTIME_LIKELY((gqr & 7u) == 0u)) {
+    if (GXRUNTIME_LIKELY((indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u) &&
+                         (cpu->gqr[gqr_index & 7u] & 7u) == 0u)) {
         u32 s0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
         if (w) {
             mem_write32(cpu, ea, s0);
@@ -809,11 +785,16 @@ static GXRUNTIME_ALWAYS_INLINE void ppc_ps_rsqrte_fast(CPUState* cpu, u8 d, u8 b
 static GXRUNTIME_ALWAYS_INLINE void ppc_fallback_instruction_fast(CPUState* cpu, u32 raw, u32 cia) {
     if (__builtin_constant_p(raw) && (raw >> 26) == 31u) {
         const u32 xo = (raw >> 1) & 0x3FFu;
-        if (xo == 54u || xo == 86u)
+        if (xo == 54u || xo == 86u) {
+            cpu->pc = cia + 4u;
             return;
+        }
         if (xo == 470u) {
-            if (GXRUNTIME_UNLIKELY((cpu->msr & 0x4000u) != 0u))
+            if (GXRUNTIME_UNLIKELY((cpu->msr & 0x4000u) != 0u)) {
                 ppc_program_exception(cpu, PPC_PROGRAM_PRIV, cia);
+                return;
+            }
+            cpu->pc = cia + 4u;
             return;
         }
     }

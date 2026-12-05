@@ -67,16 +67,16 @@ WuhuCompiled separa la simulación del refresco visual:
 ¿No tienes un Wii Remote físico ni barra sensora? **WuhuCompiled** viene preconfigurado para integrarse por red local (**DSU `127.0.0.1:26760`**) con **[PepoMote](https://github.com/PepoTechYT/PepoMote)**, la herramienta de código abierto creada por **PepoTech**:
 - **Tu móvil (Android / iOS) se convierte en un Wiimote + MotionPlus completo**: usa el giroscopio y acelerómetro del teléfono para golpear la pelota en Ping-Pong, sacar en Tenis o manejar la espada en Esgrima.
 - **Incluye puntero infrarrojo (IR) funcional en pantalla**: apunta al televisor o monitor directamente desde el teléfono o ratón sin necesitar barra sensora USB.
-- **Instalación:** actualmente **PepoMote se descarga por separado** desde su repositorio oficial en **[GitHub — PepoTechYT/PepoMote](https://github.com/PepoTechYT/PepoMote/releases)** (licencia `GPL-3.0-or-later`). Próximamente añadiremos descarga automática en un clic desde el lanzador.
+- **Instalación rápida (1 clic):** en la pestaña **Controles → Teléfono con PepoMote** de `WuhuCompiled.exe`, puedes pulsar **"Instalar PepoMote automáticamente"** para descargarlo directamente desde su lanzamiento oficial en **[GitHub — PepoTechYT/PepoMote](https://github.com/PepoTechYT/PepoMote/releases)** (licencia `GPL-3.0-or-later`), o descargarlo manualmente por separado.
 
 ---
 
 ## Instalación Rápida (Windows x64)
 
-1. Descarga **`WuhuCompiled-v1.0.0-Windows-x64.zip`** desde la sección **[Releases](https://github.com/franalepe/WuhuCompiled/releases/latest)**.
+1. Descarga **`WuhuCompiled-v1.0.1-Windows-x64.zip`** desde la sección **[Releases](https://github.com/franalepe/WuhuCompiled/releases/latest)**.
 2. Descomprime el archivo en cualquier carpeta (conservando `WuhuCompiled.exe` y `port_pc/` juntos).
 3. Abre **`WuhuCompiled.exe`**, entra en la pestaña **Disco**, selecciona tu copia legal `.rvz` / `.iso` / `.wbfs` y pulsa **Verificar / Extraer Particiones**.
-4. Vuelve a **Canales** y pulsa **Comenzar**.
+4. Vuelve a **Canales** y pulsa **Comenzar**. *(Para futuras actualizaciones, usa directamente la pestaña **Actualiz.** dentro del lanzador: renueva los binarios en segundos sin recompilar ni tocar tus partidas.)*
 
 ### ROMs / Discos Compatibles (Región USA / NTSC-U)
 > [!NOTE]
@@ -112,15 +112,23 @@ WuhuCompiled separa la simulación del refresco visual:
 
 ## Actualizaciones y Hoja de Ruta
 
-### Versión actual — `v1.0.0`
+### Versión actual — `v1.0.1`
+- **Rendimiento CPU nativo al 98–100% constante (adiós tirones en Ping-Pong):**
+  - Tabla de páginas rápida pre-sustraída (`base + addr` en una sola instrucción x86-64 sin máscaras ni comprobación por página) y DLLs compactas optimizadas (`-O2` SSE2 genérico compatible con cualquier PC x64: `gRZTE01_recomp.dll` reducida de `116 MB` a `88 MB` para mejor caché L1i).
+  - Bucle de ráfaga interno de hasta `8,192` ciclos, inline de rutinas calientes del kernel Revolution OS (`OSDisable/Enable/RestoreInterrupts`, `DCFlush/StoreRange`, `__OSSystemCall`, `savegpr/restgpr`, `PSVECAdd`, `memcpy`), `FastCheckGatherPipe`, caché de modo `FPSCR` y `timeBeginPeriod(1)` en Windows.
+- **15 resoluciones para todo tipo de monitores (Lanzador + Menú In-Game `ESC`/`F2`):** `Auto`, `480p`, `720p`, `1366×768` (Laptop), `1600×900` (900p), `1680×1050`, `1080p`, `1920×1200`, `2560×1080` (Ultrawide), `1440p`, `3440×1440` (Ultrawide), `3200×1800`, `4K`, `5K` y `8K`, sincronizadas y persistentes en vivo.
+- **Teclado y Ratón arreglados + interruptor de Nunchuk en vivo:** por defecto ya no fuerza el Nunchuk conectado (permitiendo jugar Ping-Pong, Esgrima, Bolos, Golf, Baloncesto y Frisbee sin avisos de desconexión), e incluye casilla **"Conectar Nunchuk"** tanto en el lanzador como en el menú In-Game (`ESC`/`F2`) para Boxeo, Arco, Ciclismo y Moto de Agua.
+- **Corrección del Selector 2-en-1 (`SP2E01`):** solucionado el bloqueo en negro al arrancar el menú oficial 2-en-1 (`dcbf`/`dcbst`/`dcbi` avanzando `pc`) y las resoluciones nuevas en el ejecutor `moderngekko-run.exe`.
+- **Interpolación Vulkan sin ghosting en menús:** muestreo puntual de vectores de movimiento, cuadrícula más fina (`w/3 × h/3`), bloqueo de textos/píxeles estáticos y corte estricto anti-estelas al mover rápido el puntero Wii.
+- **Lanzador con pestaña `Actualiz.` e instalador de PepoMote:** comprobación y actualización directa desde GitHub Releases en segundos (conservando `extracted/` y partidas) + instalación automática en 1 clic de [PepoMote](https://github.com/PepoTechYT/PepoMote).
+
+### `v1.0.0`
 - Lanzamiento inicial con recompilación estática de *Wii Sports* (`RSPE01`), *Wii Sports Resort* (`RZTE01`) y Selector 2-en-1 (`SP2E01`).
 - Lanzador nativo estilo Menú Wii con extractor 3-en-1 y audio `.brstm`.
 - Interpolación de sub-frames en Vulkan (>60 FPS con física determinista a 60 Hz), caché sombra EFB lock-free para `GXPeekZ` y menú rápido In-Game (`ESC` / `F2`).
 
 ### Próximamente (Roadmap)
 - **Multi-idioma para *Wii Sports*:** soporte para edición PAL (`RSPP01`) / parches de idioma para tener *Wii Sports* también en español y otros idiomas, igual que *Resort*.
-- **Apartado de Actualizaciones en el lanzador:** indicador de versión y panel de novedades + actualizador automático desde GitHub Releases conservando partidas y disco extraído.
-- **Descarga automática de PepoMote:** instalación asistida en un clic dentro de la pestaña *Controles* para usuarios que no conocen o no tienen instalado PepoMote.
 
 ---
 

@@ -120,7 +120,7 @@ void main() {
   float l_diff = abs(Luma(c_curr) - Luma(c_prev));
 
   // Static UI / 2D HUD / text lock: zero motion flow when static
-  if (l_diff < 0.012f && max_diff < 0.025f) {
+  if (l_diff < 0.022f && max_diff < 0.042f) {
     ocol0 = float4(0.0f, 0.0f, 1.0f, 1.0f);
     return;
   }
@@ -204,10 +204,12 @@ void main() {
   float4 orig_curr = texture(samp1, float3(uv, 0.0f));
   float4 snap = (alpha < 0.5f) ? orig_prev : orig_curr;
 
-  // Preserve completely static HUD / text / menus with zero warp
+  // Lock static / slightly pulsing HUD, menu text, and UI borders with zero spatial warp
+  // so a nearby fast-moving Wiimote pointer never drags or ghosts adjacent letters.
   float3 diff = abs(orig_curr.rgb - orig_prev.rgb);
-  if (max(diff.r, max(diff.g, diff.b)) < 0.020f) {
-    ocol0 = mix(orig_prev, orig_curr, alpha);
+  float max_diff = max(diff.r, max(diff.g, diff.b));
+  if (max_diff < 0.040f) {
+    ocol0 = snap;
     return;
   }
 
@@ -217,12 +219,19 @@ void main() {
   float4 warped_prev = texture(samp0, float3(uv_prev, 0.0f));
   float4 warped_curr = texture(samp1, float3(uv_curr, 0.0f));
 
-  // Protect against ghosting on occlusions or scene cuts
+  float static_err = length(orig_curr.rgb - orig_prev.rgb);
   float warp_err = length(warped_prev.rgb - warped_curr.rgb);
-  float blend_weight = conf * clamp(1.0f - warp_err * 5.0f, 0.0f, 1.0f);
 
+  // Reject warp completely if motion vector fails to match cleanly (e.g. fast Wiimote cursor
+  // jumping beyond search range, or UI text adjacent to cursor) — avoids translucent ghosts.
+  if (warp_err > static_err * 0.65f || warp_err > 0.11f || conf < 0.45f) {
+    ocol0 = snap;
+    return;
+  }
+
+  float match_q = smoothstep(0.11f, 0.035f, warp_err) * smoothstep(0.45f, 0.75f, conf);
   float4 interp = mix(warped_prev, warped_curr, alpha);
-  ocol0 = mix(snap, interp, blend_weight);
+  ocol0 = (match_q > 0.5f) ? mix(snap, interp, match_q) : snap;
 }
 )";
   return ss.str();
@@ -316,8 +325,8 @@ bool FrameInterpolator::EnsureTextures(int width, int height)
 
   g_gfx->WaitForGPUIdle();
 
-  const int mw = std::clamp(width / 4, 64, 320);
-  const int mh = std::clamp(height / 4, 48, 240);
+  const int mw = std::clamp(width / 3, 160, 480);
+  const int mh = std::clamp(height / 3, 90, 270);
 
   const TextureConfig rgba8_cfg(static_cast<u32>(width), static_cast<u32>(height), 1, 1, 1,
                                 AbstractTextureFormat::RGBA8, AbstractTextureFlag_RenderTarget,
@@ -415,7 +424,7 @@ const AbstractTexture* FrameInterpolator::SynthesizeFrame(float alpha)
   g_gfx->SetPipeline(m_synth_pipeline.get());
   g_gfx->SetSamplerState(0, RenderState::GetLinearSamplerState());
   g_gfx->SetSamplerState(1, RenderState::GetLinearSamplerState());
-  g_gfx->SetSamplerState(2, RenderState::GetLinearSamplerState());
+  g_gfx->SetSamplerState(2, RenderState::GetPointSamplerState());
   g_gfx->SetTexture(0, m_prev_tex.get());
   g_gfx->SetTexture(1, m_curr_tex.get());
   g_gfx->SetTexture(2, m_motion_tex.get());

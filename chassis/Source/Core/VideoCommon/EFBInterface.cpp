@@ -4,7 +4,13 @@
 #include "VideoCommon/EFBInterface.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <memory>
+
+std::atomic<u64> g_wuhu_efb_fast_hits{0};
+std::atomic<u64> g_wuhu_efb_block_calls{0};
+std::atomic<u64> g_wuhu_efb_block_us{0};
 
 #include "Common/MsgHandler.h"
 
@@ -39,12 +45,22 @@ void HardwareEFBInterface::ReinterpretPixelData(EFBReinterpretType convtype)
 u32 HardwareEFBInterface::PeekColorInternal(u16 x, u16 y)
 {
   u32 color = 0;
-  if (!g_ActiveConfig.bEFBAccessDeferInvalidation || !WuhuTryFastPeekEFBColor(x, y, &color))
+  if (g_ActiveConfig.bEFBAccessDeferInvalidation && WuhuTryFastPeekEFBColor(x, y, &color))
   {
+    g_wuhu_efb_fast_hits.fetch_add(1, std::memory_order_relaxed);
+  }
+  else
+  {
+    const auto t0 = std::chrono::steady_clock::now();
     color = AsyncRequests::GetInstance()->PushBlockingEvent([&] {
       INCSTAT(g_stats.this_frame.num_efb_peeks);
       return g_framebuffer_manager->PeekEFBColor(x, y);
     });
+    const auto us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+            .count());
+    g_wuhu_efb_block_calls.fetch_add(1, std::memory_order_relaxed);
+    g_wuhu_efb_block_us.fetch_add(us, std::memory_order_relaxed);
   }
 
   // a little-endian value is expected to be returned
@@ -98,12 +114,22 @@ u32 EFBInterfaceBase::PeekColor(u16 x, u16 y)
 u32 HardwareEFBInterface::PeekDepthInternal(u16 x, u16 y)
 {
   float depth = 0.0f;
-  if (!g_ActiveConfig.bEFBAccessDeferInvalidation || !WuhuTryFastPeekEFBDepth(x, y, &depth))
+  if (g_ActiveConfig.bEFBAccessDeferInvalidation && WuhuTryFastPeekEFBDepth(x, y, &depth))
   {
+    g_wuhu_efb_fast_hits.fetch_add(1, std::memory_order_relaxed);
+  }
+  else
+  {
+    const auto t0 = std::chrono::steady_clock::now();
     depth = AsyncRequests::GetInstance()->PushBlockingEvent([&] {
       INCSTAT(g_stats.this_frame.num_efb_peeks);
       return g_framebuffer_manager->PeekEFBDepth(x, y);
     });
+    const auto us = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+            .count());
+    g_wuhu_efb_block_calls.fetch_add(1, std::memory_order_relaxed);
+    g_wuhu_efb_block_us.fetch_add(us, std::memory_order_relaxed);
   }
 
   // Depth buffer is inverted for improved precision near far plane
